@@ -79,13 +79,22 @@ def rate(entry: dict) -> Fraction:
     return Fraction(entry["conversions"], entry["visits"])
 
 
+def _require_comparable_groups(first: dict, last: dict) -> None:
+    if not first.get("groups") or not last.get("groups"):
+        raise ValueError("缺少分组数据，请先按访客类型汇总两期记录")
+    if first["groups"].keys() != last["groups"].keys():
+        raise ValueError("两期分组不一致，请先确认新增和消失分组的处理口径")
+
+
 def reversal(first: dict, last: dict) -> bool:
+    _require_comparable_groups(first, last)
     change = rate(last) - rate(first)
     return all((rate(last["groups"][g]) - rate(v)) * change < 0
                for g, v in first["groups"].items())
 
 
 def decompose(first: dict, last: dict) -> dict:
+    _require_comparable_groups(first, last)
     fixed = sum(Fraction(values["visits"], first["visits"]) * rate(last["groups"][g])
                 for g, values in first["groups"].items())
     within = fixed - rate(first)

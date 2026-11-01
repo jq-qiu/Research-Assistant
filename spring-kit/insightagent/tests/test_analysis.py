@@ -4,16 +4,16 @@ import unittest
 from fractions import Fraction
 from pathlib import Path
 
-from app.tools.analysis import aggregate, decompose, load_table, rate, reversal, verify_totals
+from insightagent.analysis import aggregate, decompose, load_table, rate, reversal, verify_totals
 
 
-EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class AnalysisTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.table = load_table(EXAMPLES / "segments.csv")
+        cls.table = load_table(ROOT / "segments.csv")
         cls.months = aggregate(cls.table, grouped=True)
         cls.june = cls.months["2026-06"]
         cls.july = cls.months["2026-07"]
@@ -33,7 +33,7 @@ class AnalysisTest(unittest.TestCase):
         })
 
     def test_missing_denominator(self):
-        incomplete = load_table(EXAMPLES / "missing_visits.csv")
+        incomplete = load_table(ROOT / "missing_visits.csv")
         self.assertEqual(incomplete.missing, ("visits",))
         self.assertFalse(incomplete.rows)
         self.assertNotEqual(self.table.version, incomplete.version)
