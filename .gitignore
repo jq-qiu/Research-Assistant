@@ -1,0 +1,30 @@
+# 本地配置与凭据
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python 运行环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# 本地任务、检查点与输出
+.insightagent/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.duckdb
+*.duckdb.wal
+*.log
+
+# 前端依赖
+node_modules/
+# frontend/dist 构建产物随仓库提交，开箱即用

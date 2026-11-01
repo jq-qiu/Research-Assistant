@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1566" viewBox="0 0 1600 1566" role="img" aria-labelledby="title description">
+<title id="title">InsightAgent 自主数据分析与深度研究系统架构</title>
+<desc id="description">用户提问，运行时生成并校验计划。具备执行条件的步骤调用本地数据分析或授权研究工具，生成带出处的证据。校验后生成报告，或按缺口重新规划，需要用户澄清时保存状态暂停。</desc>
+<style>text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}</style>
+<defs>
+<marker id="main" markerWidth="11" markerHeight="11" viewBox="0 0 11 11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5.5 L1 10" fill="none" stroke="#2355b5" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></marker>
+<marker id="loop" markerWidth="11" markerHeight="11" viewBox="0 0 11 11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5.5 L1 10" fill="none" stroke="#aa500e" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></marker>
+<marker id="side" markerWidth="11" markerHeight="11" viewBox="0 0 11 11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5.5 L1 10" fill="none" stroke="#57718d" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></marker>
+<marker id="data" markerWidth="11" markerHeight="11" viewBox="0 0 11 11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5.5 L1 10" fill="none" stroke="#006b65" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></marker>
+<marker id="web" markerWidth="11" markerHeight="11" viewBox="0 0 11 11" refX="9" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5.5 L1 10" fill="none" stroke="#6544ae" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></marker>
+</defs>
+<rect x="0" y="0" width="1600" height="1566" rx="0" fill="#f6f8fc" stroke="none" stroke-width="1.6" />
+<g id="heading">
+<text x="56" y="64" fill="#132740" font-size="45" font-weight="700" text-anchor="start" >InsightAgent</text>
+<path d="M348 30 L348 71" fill="none" stroke="#b9c9dd" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="374" y="63" fill="#132740" font-size="36" font-weight="700" text-anchor="start" >自主数据分析与深度研究系统</text>
+<text x="58" y="105" fill="#425976" font-size="21" font-weight="400" text-anchor="start" >目标架构  /  Agent Harness   ·   Python 模块化单体   ·   一个运行时，两类工具</text>
+<path d="M1040 80 h48" fill="none" stroke="#2355b5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#main)" />
+<text x="1100" y="87" fill="#425976" font-size="19" font-weight="400" text-anchor="start" >主流程</text>
+<path d="M1208 80 h44" fill="none" stroke="#aa500e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#loop)" stroke-dasharray="7 5"/>
+<text x="1264" y="87" fill="#425976" font-size="19" font-weight="400" text-anchor="start" >反馈</text>
+<path d="M1362 80 h44" fill="none" stroke="#57718d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#side)" stroke-dasharray="2 6"/>
+<text x="1418" y="87" fill="#425976" font-size="19" font-weight="400" text-anchor="start" >读写与事件</text>
+</g>
+<g id="workspace">
+<rect x="100" y="137" width="474" height="137" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="126" y="180" fill="#132740" font-size="26" font-weight="700" text-anchor="start" >React   /   分析工作区</text>
+<text x="126" y="218" fill="#425976" font-size="21" font-weight="400" text-anchor="start" >上传 CSV 与附件，提问并设置联网权限</text>
+<text x="126" y="252" fill="#425976" font-size="21" font-weight="400" text-anchor="start" >查看执行时间线，展开图表和引用</text>
+<rect x="668" y="137" width="488" height="137" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="694" y="180" fill="#132740" font-size="26" font-weight="700" text-anchor="start" >FastAPI   /   任务接口</text>
+<text x="694" y="218" fill="#425976" font-size="21" font-weight="400" text-anchor="start" >创建、恢复、取消任务，校验文件归属</text>
+<text x="694" y="252" fill="#425976" font-size="21" font-weight="400" text-anchor="start" >绑定 run_id、数据版本、授权范围</text>
+<path d="M580 192 H662" fill="none" stroke="#2355b5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#main)" />
+<path d="M662 240 H580" fill="none" stroke="#57718d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#side)" stroke-dasharray="2 6"/>
+<text x="621" y="229" fill="#425976" font-size="18" font-weight="600" text-anchor="middle" >SSE</text>
+<rect x="1218" y="137" width="338" height="137" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="1244" y="180" fill="#132740" font-size="25" font-weight="700" text-anchor="start" >事件流   /   SSE</text>
+<text x="1244" y="220" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >记录 run_id 和递增序号</text>
+<text x="1244" y="253" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >断线后按序续读进度</text>
+<path d="M1211 202 H1163" fill="none" stroke="#57718d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#side)" stroke-dasharray="2 6"/>
+<path d="M912 275 V298 Q912 306 904 306 H628 V325" fill="none" stroke="#2355b5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#main)" />
+</g>
+<g id="runtime">
+<rect x="100" y="329" width="1056" height="367" rx="20" fill="#e7efff" stroke="#9ab6ef" stroke-width="1.6" />
+<text x="126" y="374" fill="#2355b5" font-size="29" font-weight="700" text-anchor="start" >Agent Runtime</text>
+<text x="370" y="373" fill="#2355b5" font-size="22" font-weight="500" text-anchor="start" >LangGraph 管理节点、条件分支和检查点</text>
+<rect x="919" y="347" width="210" height="32" rx="8" fill="#ffffff" stroke="none" stroke-width="1.6" />
+<text x="1024" y="370" fill="#2355b5" font-size="18" font-weight="600" text-anchor="middle" >应用层自研执行策略</text>
+<rect x="126" y="404" width="437" height="137" rx="13" fill="#ffffff" stroke="#b6caf3" stroke-width="1.6" />
+<text x="148" y="446" fill="#2355b5" font-size="25" font-weight="700" text-anchor="start" >01   规划与修订</text>
+<text x="148" y="483" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >按需加载 Skill、指标口径和摘要</text>
+<text x="148" y="517" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >提出步骤、依赖和完成条件</text>
+<rect x="648" y="404" width="482" height="137" rx="13" fill="#ffffff" stroke="#b6caf3" stroke-width="1.6" />
+<text x="670" y="446" fill="#2355b5" font-size="25" font-weight="700" text-anchor="start" >02   计划与权限校验</text>
+<text x="670" y="483" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >检查参数、字段、依赖环和工具权限</text>
+<text x="670" y="517" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >核对调用次数、时间预算和停止条件</text>
+<path d="M565 472 H644" fill="none" stroke="#2355b5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#main)" />
+<path d="M890 542 V578" fill="none" stroke="#2355b5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#main)" />
+<rect x="126" y="582" width="1004" height="90" rx="13" fill="#ffffff" stroke="#b6caf3" stroke-width="1.6" />
+<text x="148" y="636" fill="#2355b5" font-size="25" font-weight="700" text-anchor="start" >03   执行调度</text>
+<path d="M347 600 L347 654" fill="none" stroke="#b6caf3" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="373" y="618" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >取出依赖已满足的步骤，独立只读调用可并行</text>
+<text x="373" y="652" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >统一调度本地工具与 MCP 工具，先查回执，再记录新结果</text>
+<rect x="1218" y="361" width="338" height="188" rx="17" fill="#fff1df" stroke="#edc29c" stroke-width="1.6" />
+<text x="1244" y="404" fill="#aa500e" font-size="25" font-weight="700" text-anchor="start" >等待用户确认</text>
+<text x="1244" y="444" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >缺分母或口径不明时暂停</text>
+<text x="1244" y="477" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >用户补充后恢复同一任务</text>
+<text x="1244" y="510" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >复核权限与数据版本</text>
+<path d="M1134 448 H1213" fill="none" stroke="#aa500e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#loop)" stroke-dasharray="7 5"/>
+<path d="M1213 496 H1134" fill="none" stroke="#aa500e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#loop)" stroke-dasharray="7 5"/>
+<rect x="1218" y="571" width="338" height="125" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="1244" y="614" fill="#132740" font-size="25" font-weight="700" text-anchor="start" >检查点   /   SQLite 起步</text>
+<text x="1244" y="654" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >检查点、计划版本、预算</text>
+<text x="1244" y="687" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >步骤回执与错误类型</text>
+<path d="M1134 625 H1213" fill="none" stroke="#57718d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#side)" stroke-dasharray="2 6"/>
+</g>
+<g id="tools">
+<path d="M628 673 V722 H352 V746" fill="none" stroke="#006b65" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#data)" />
+<path d="M628 722 H904 V746" fill="none" stroke="#6544ae" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#web)" />
+<rect x="100" y="751" width="508" height="265" rx="17" fill="#ffffff" stroke="#92cfc8" stroke-width="1.6" />
+<rect x="648" y="751" width="508" height="265" rx="17" fill="#ffffff" stroke="#c2afea" stroke-width="1.6" />
+<text x="126" y="796" fill="#006b65" font-size="27" font-weight="700" text-anchor="start" >本地数据分析</text>
+<rect x="421" y="770" width="160" height="32" rx="8" fill="#def5ef" stroke="none" stroke-width="1.6" />
+<text x="501" y="793" fill="#006b65" font-size="18" font-weight="600" text-anchor="middle" >受控计算</text>
+<text x="674" y="796" fill="#6544ae" font-size="27" font-weight="700" text-anchor="start" >资料研究</text>
+<rect x="959" y="770" width="170" height="32" rx="8" fill="#f0ebff" stroke="none" stroke-width="1.6" />
+<text x="1044" y="793" fill="#6544ae" font-size="18" font-weight="600" text-anchor="middle" >按需启用</text>
+<path d="M126 815 L580 815" fill="none" stroke="#b1dad6" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<path d="M674 815 L1130 815" fill="none" stroke="#d7caee" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="126" y="852" fill="#006b65" font-size="21" font-weight="600" text-anchor="start" >检查</text>
+<text x="211" y="852" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >字段类型、缺失和记录粒度</text>
+<text x="126" y="894" fill="#006b65" font-size="21" font-weight="600" text-anchor="start" >计算</text>
+<text x="211" y="894" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >DuckDB 聚合、分组与覆盖率</text>
+<text x="126" y="936" fill="#006b65" font-size="21" font-weight="600" text-anchor="start" >追查</text>
+<text x="211" y="936" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >分组趋势相反时做构成分解</text>
+<text x="674" y="852" fill="#6544ae" font-size="21" font-weight="600" text-anchor="start" >定位</text>
+<text x="759" y="852" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >先读附件，确定证据缺口</text>
+<text x="674" y="894" fill="#6544ae" font-size="21" font-weight="600" text-anchor="start" >搜索</text>
+<text x="759" y="894" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >仅获授权后发送脱敏问题</text>
+<text x="674" y="936" fill="#6544ae" font-size="21" font-weight="600" text-anchor="start" >阅读</text>
+<text x="759" y="936" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >去重、定位原文、标注冲突</text>
+<rect x="124" y="957" width="460" height="42" rx="8" fill="#def5ef" stroke="none" stroke-width="1.6" />
+<text x="354" y="985" fill="#006b65" font-size="20" font-weight="600" text-anchor="middle" >计算凭据   /   版本、参数、分子与分母</text>
+<rect x="672" y="957" width="460" height="42" rx="8" fill="#f0ebff" stroke="none" stroke-width="1.6" />
+<text x="902" y="985" fill="#6544ae" font-size="20" font-weight="600" text-anchor="middle" >来源凭据   /   文档标识、段落与摘录</text>
+<rect x="1218" y="751" width="338" height="265" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="1244" y="794" fill="#132740" font-size="25" font-weight="700" text-anchor="start" >产物存储   /   本地文件</text>
+<text x="1244" y="834" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >原始文件与内容指纹</text>
+<text x="1244" y="867" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >聚合结果表、图表与报告</text>
+<text x="1244" y="900" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >经授权保存的资料片段</text>
+<path d="M1244 920 L1526 920" fill="none" stroke="#b9c9dd" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="1244" y="958" fill="#132740" font-size="21" font-weight="600" text-anchor="start" >模型只接收必要摘要</text>
+<text x="1244" y="990" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >通过产物 ID 按需读取</text>
+<path d="M1159 911 H1213" fill="none" stroke="#57718d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#side)" stroke-dasharray="2 6"/>
+<path d="M354 1017 V1080" fill="none" stroke="#006b65" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#data)" />
+<path d="M902 1017 V1080" fill="none" stroke="#6544ae" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#web)" />
+<text x="373" y="1058" fill="#006b65" font-size="19" font-weight="600" text-anchor="start" >计算结果</text>
+<text x="921" y="1058" fill="#6544ae" font-size="19" font-weight="600" text-anchor="start" >原文证据</text>
+</g>
+<g id="verification">
+<rect x="100" y="1085" width="1056" height="200" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="126" y="1128" fill="#132740" font-size="26" font-weight="700" text-anchor="start" >04   逐条核验结论</text>
+<text x="443" y="1128" fill="#425976" font-size="21" font-weight="400" text-anchor="start" >结论 ID   →   证据 ID   →   计算产物或原文位置</text>
+<path d="M126 1147 L1130 1147" fill="none" stroke="#b9c9dd" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="126" y="1187" fill="#006b65" font-size="22" font-weight="700" text-anchor="start" >数值复算</text>
+<text x="126" y="1224" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >检查分母、单位和舍入</text>
+<text x="126" y="1258" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >分解贡献之和应等于总变化</text>
+<path d="M438 1170 L438 1262" fill="none" stroke="#b9c9dd" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="467" y="1187" fill="#6544ae" font-size="22" font-weight="700" text-anchor="start" >引用核对</text>
+<text x="467" y="1224" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >检查原文是否支持结论</text>
+<text x="467" y="1258" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >保留反例和适用范围</text>
+<path d="M780 1170 L780 1262" fill="none" stroke="#b9c9dd" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="808" y="1187" fill="#aa500e" font-size="22" font-weight="700" text-anchor="start" >决定下一步</text>
+<text x="808" y="1224" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >有缺口且有预算就补查</text>
+<text x="808" y="1258" fill="#132740" font-size="21" font-weight="400" text-anchor="start" >否则交付并写明局限</text>
+<path d="M97 1183 H52 Q39 1183 39 1170 V484 Q39 472 52 472 H121" fill="none" stroke="#aa500e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#loop)" stroke-dasharray="8 7"/>
+<rect x="21" y="672" width="38" height="318" rx="0" fill="#f6f8fc" stroke="none" stroke-width="1.6" />
+<text x="0" y="0" fill="#aa500e" font-size="20" font-weight="600" text-anchor="middle" transform="translate(33 831) rotate(-90)">带着新证据和缺口修订计划</text>
+<rect x="1218" y="1085" width="338" height="200" rx="17" fill="#ffffff" stroke="#b9c9dd" stroke-width="1.6" />
+<text x="1244" y="1128" fill="#132740" font-size="25" font-weight="700" text-anchor="start" >追踪与离线评测</text>
+<text x="1244" y="1168" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >事件、耗时、模型用量</text>
+<text x="1244" y="1201" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >数字正确率、引用支持率</text>
+<text x="1244" y="1234" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >错误恢复与重复调用次数</text>
+<text x="1244" y="1267" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >对照单次规划基线</text>
+<path d="M1159 1183 H1213" fill="none" stroke="#57718d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#side)" stroke-dasharray="2 6"/>
+<path d="M628 1286 V1341" fill="none" stroke="#2355b5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#main)" />
+<text x="650" y="1321" fill="#425976" font-size="19" font-weight="400" text-anchor="start" >满足目标或触发停止条件</text>
+</g>
+<g id="report">
+<rect x="100" y="1346" width="1056" height="134" rx="17" fill="#132740" stroke="#132740" stroke-width="1.6" />
+<text x="126" y="1391" fill="#ffffff" font-size="26" font-weight="700" text-anchor="start" >05   报告交付</text>
+<text x="362" y="1391" fill="#e3eeff" font-size="22" font-weight="500" text-anchor="start" >Markdown / HTML   ·   完整报告或部分报告</text>
+<text x="126" y="1430" fill="#ffffff" font-size="22" font-weight="400" text-anchor="start" >每项结论关联图表、计算参数或资料原文，区分已验证事实、假设和未知项。</text>
+<text x="126" y="1463" fill="#d9e7ff" font-size="20" font-weight="400" text-anchor="start" >保存版本化报告，发布 report.ready 事件，工作区按权限读取。</text>
+<rect x="1218" y="1346" width="338" height="134" rx="17" fill="#f6f8fc" stroke="#bccadd" stroke-width="1.6" />
+<text x="1244" y="1389" fill="#425976" font-size="25" font-weight="700" text-anchor="start" >后续扩展</text>
+<text x="1244" y="1429" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >Agentic RAG、跨会话记忆</text>
+<text x="1244" y="1462" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >隔离计算环境、多机调度</text>
+<path d="M100 1514 L1556 1514" fill="none" stroke="#b9c9dd" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"  />
+<text x="100" y="1549" fill="#425976" font-size="20" font-weight="400" text-anchor="start" >范围   /   目标设计，已实现模块见 README。公开搜索默认关闭。</text>
+<text x="1556" y="1549" fill="#425976" font-size="20" font-weight="600" text-anchor="end" >InsightAgent    /    01</text>
+</g>
+</svg>

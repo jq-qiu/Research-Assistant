@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>HealthMind · 个人健康档案回放</title>
+<style>
+:root{--teal:#086958;--ink:#183332;--mute:#596d6d;--line:#dce5e3;--wash:#eef6f4;--soft:#e0f4eb}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f6;color:var(--ink);font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:inherit;border-radius:9px;background:white;border:1px solid #d3dfdb;padding:7px 12px;max-width:100%;min-width:0}
+button,select{cursor:pointer}button:hover:not(:disabled){border-color:var(--teal);filter:brightness(.97)}
+button:disabled{opacity:.58;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #bea021;outline-offset:2px}
+h1,h2,h3,p{margin:0}h1{font-size:28px;letter-spacing:-.8px;line-height:1.4}h2{font-size:17px;line-height:1.4}h3{font-size:15px}small,.muted{color:var(--mute);font-size:13px}strong{font-weight:650}
+.wrap{width:min(1160px,93%);margin:auto}
+header{border-bottom:1px solid var(--line);background:white}.row,.brand,.tools,.options,.top,.sub{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header .wrap{min-height:64px;padding:12px 0}.row,.top{justify-content:space-between}
+.brand{font-size:20px;font-weight:700;letter-spacing:-.5px;gap:8px}.badge{font-size:12px;border-radius:7px;line-height:25px;background:#fff4d8;color:#805414;padding:0 9px;font-weight:550;letter-spacing:0}
+.link{background:none;color:var(--teal);border:0;padding:2px 0;font-weight:600}.top{margin:26px 0 18px}.top .muted{margin-top:4px}
+.options{background:#e5edeb;border-radius:11px;gap:0;padding:3px}.options button{padding:5px 13px;background:none;border:0;color:#49645d}
+.options button[aria-pressed=true]{background:white;color:var(--teal);font-weight:650;box-shadow:0 1px 3px #13332a1c}
+.grid{display:grid;grid-template-columns:minmax(0,1.92fr) minmax(290px,1fr);gap:18px;align-items:stretch}
+.card{border-radius:19px;background:white;border:1px solid var(--line);padding:22px;min-width:0;box-shadow:0 4px 15px #12302903}
+#metrics{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:20px}
+.metric{display:grid;gap:3px;text-align:left;border-radius:12px;padding:11px 15px;color:var(--mute);font-size:13px}
+.metric[aria-pressed=true]{background:var(--wash);border-color:var(--teal);box-shadow:inset 0 0 0 .5px var(--teal);color:var(--teal)}
+.metric b{font-size:25px;letter-spacing:-.7px;line-height:1.32;color:var(--ink);font-weight:650}
+.metric[aria-pressed=true] b{color:var(--teal)}.metric small{font-size:12px}.plothead{margin:19px 0 8px}
+#chart{min-height:222px;position:relative}#chart svg{display:block;overflow:visible;max-width:100%}#chart text{font-family:inherit}
+.empty{color:var(--mute);border:1px dashed #c4d9d0;border-radius:12px;margin-top:10px;min-height:75px;display:grid;align-content:center;padding:16px;text-align:center}
+#chart .empty{min-height:212px}.sub{gap:8px}.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+#facts{font-size:13px;color:#526965;margin-top:7px}
+#stage{background:#103d37;color:#f9fffe;border-color:#103d37;display:flex;flex-direction:column;gap:16px}
+#stage .muted{color:#bfdbd4}#stage p{font-size:13px}.stageBox{display:flex;flex-direction:column;gap:8px;border-top:1px solid #ffffff29;padding-top:15px}
+#stage button{width:100%;color:#0a4637;background:#a1f2c9;border:none;font-weight:650;min-height:39px}
+#stage button.alt{border:1px solid #639388;background:transparent;color:#e1f8f2}
+#stage .result{font-size:14px;color:#a1f2c9;line-height:1.65}
+#stage select{border:1px solid #699288;color:white;background:#1d5147;font-size:13px;padding:5px}
+#stage .count{font-size:12px;background:#ffffff18;padding:2px 9px;border-radius:12px}
+#notices{display:grid;gap:5px}#notices:empty{display:none}#notices div{color:#d8f5e9;padding:6px 10px;border-left:2px solid #8ae6b9;background:#ffffff0c;font-size:13px}
+#msg{min-height:44px;display:flex;align-items:center;margin-top:auto}
+.bottom{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:18px}
+.item{padding:13px 0;display:grid;gap:4px;border-bottom:1px solid var(--line)}
+.item:last-child{border:0;padding-bottom:0}.item p{font-size:13px}.item small{font-size:12px}
+details{margin-top:10px}summary{color:var(--teal);cursor:pointer;font-size:13px}
+footer{padding:18px 0 28px}
+dialog{border:1px solid var(--line);border-radius:18px;width:min(600px,96%);padding:20px;background:white;color:var(--ink)}
+dialog::backdrop{background:#09282266}#body{max-height:65vh;overflow:auto;margin-top:16px}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+th,td{padding:9px;border-bottom:1px solid var(--line)}th{position:sticky;top:0;background:var(--wash)}mark{background:var(--soft);color:var(--teal)}
+@media(max-width:940px){.grid{grid-template-columns:1fr}#stage{display:grid;grid-template-columns:1fr 1fr;gap:12px 20px}#stage>.row,#msg{grid-column:1/-1}.bottom{grid-template-columns:1fr 1fr}.bottom .card:first-child{grid-column:1/-1}}
+@media(max-width:640px){h1{font-size:23px}.wrap{width:94%}.card{padding:15px;border-radius:15px}.bottom,#stage{grid-template-columns:1fr}.grid,.bottom{gap:12px}.top{margin:17px 0 14px}.tools{gap:7px}.brand{font-size:17px}.badge{font-size:11px}header .wrap{gap:8px}.metric{padding:10px 6px;font-size:12px}.metric b{font-size:clamp(16px,4.6vw,23px)}.metric small{font-size:11px}#metrics{gap:5px;margin-top:14px}.options button{padding:5px 11px}.plothead{gap:5px}.row{gap:8px}.bottom{margin-top:12px}th,td{padding:7px 4px}#body{font-size:13px}button{min-height:35px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap row">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#086958"/><path d="M5 16h6l3-8 5 16 3-8h5" stroke="#bff5d5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      HealthMind
+    </div>
+    <div class="tools"><span class="badge">合成数据 · 离线演示</span><button id="reset" class="link">重置</button></div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="top">
+    <div><h1 id="title"></h1><p class="muted" id="summary"></p></div>
+    <div class="options" role="group" aria-label="选择用户"><button id="full">一年历史</button><button id="cold">新用户</button></div>
+  </div>
+  <div class="grid">
+    <section class="card">
+      <div class="row">
+        <h2>记录趋势</h2>
+        <div class="options" id="period" role="group" aria-label="统计周期">
+          <button data-days="7">7 天</button><button data-days="30">30 天</button><button data-days="90">90 天</button><button data-days="365">365 天</button>
+        </div>
+      </div>
+      <div id="metrics" role="group" aria-label="趋势指标"></div>
+      <div class="row plothead"><div id="legend" class="sub muted"></div><button id="openRows" class="link">查看明细 ↗</button></div>
+      <div id="chart"></div><p id="facts"></p>
+    </section>
+    <section id="stage" class="card">
+      <div class="row"><h2>时间回放</h2>
+        <select id="clock" aria-label="模拟时间">
+          <option value="2026-01-01T10:00">2026-01-01 10:00</option>
+          <option value="2026-06-30T10:00">2026-06-30 10:00</option>
+          <option value="2026-07-27T10:00">2026-07-27 10:00</option>
+          <option value="2026-12-17T10:00" selected>2026-12-17 10:00</option>
+          <option value="2026-12-17T20:00">2026-12-17 20:00</option>
+        </select>
+      </div>
+      <div class="stageBox">
+        <div class="row"><h3>新报告对比</h3><span class="count" id="subscription"></span></div>
+        <p class="muted" id="reportHint"></p>
+        <button id="importReport">导入样例报告 B</button>
+        <p id="compare" class="result" aria-live="polite"></p>
+      </div>
+      <div class="stageBox">
+        <div class="row"><h3>日程触发</h3><span class="count" id="inbox"></span></div>
+        <p class="muted" id="deadline"></p>
+        <button id="run" class="alt">推进至今晚 20:00</button>
+      </div>
+      <div id="notices" aria-label="今日站内信"></div>
+      <p id="msg" class="result" role="status"></p>
+    </section>
+  </div>
+  <div class="bottom">
+    <section class="card"><div class="row"><h2>体检报告</h2><button id="openReports" class="link">查看原文 ↗</button></div><div id="reports"></div></section>
+    <section class="card"><div class="row"><h2>既往记录</h2><small id="historyN"></small></div><div id="history"></div></section>
+    <section class="card"><div class="row"><h2>日程提醒</h2><button class="link" id="openReminders">全部日程 ↗</button></div><div id="reminders"></div></section>
+  </div>
+  <footer class="muted">虚拟人物与合成测量值，仅供工程演示。统计截至所选日期的前一天，缺测不计入均值。页面按本地规则计算，无模型调用或外部推送。</footer>
+</main>
+<dialog id="detail"><div class="row"><h2 id="heading"></h2><button id="close">关闭</button></div><div id="body"></div></dialog>
+<script id="data" type="application/json">{"synthetic":true,"seed":20261217,"now":"2026-12-17T10:00:00+08:00","zone":"Asia/Shanghai","user":"u1","name":"林舟","units":{"bp":"mmHg","glucose":"mmol/L","minutes":"分钟","steps":"步"},"daily":[{"date":"2025-12-17","activity":{"steps":4851,"minutes":24},"bp":{"systolic":118,"diastolic":80},"glucose":null},{"date":"2025-12-18","activity":{"steps":2414,"minutes":10},"bp":null,"glucose":null},{"date":"2025-12-19","activity":null,"bp":{"systolic":111,"diastolic":79},"glucose":null},{"date":"2025-12-20","activity":{"steps":6896,"minutes":37},"bp":null,"glucose":5.4},{"date":"2025-12-21","activity":{"steps":4624,"minutes":23},"bp":{"systolic":117,"diastolic":75},"glucose":null},{"date":"2025-12-22","activity":{"steps":4984,"minutes":30},"bp":{"systolic":129,"diastolic":71},"glucose":null},{"date":"2025-12-23","activity":{"steps":2406,"minutes":3},"bp":null,"glucose":5.6},{"date":"2025-12-24","activity":{"steps":6509,"minutes":36},"bp":null,"glucose":null},{"date":"2025-12-25","activity":{"steps":5444,"minutes":14},"bp":null,"glucose":null},{"date":"2025-12-26","activity":{"steps":6758,"minutes":37},"bp":{"systolic":119,"diastolic":80},"glucose":null},{"date":"2025-12-27","activity":{"steps":7897,"minutes":26},"bp":null,"glucose":5.3},{"date":"2025-12-28","activity":{"steps":8790,"minutes":47},"bp":null,"glucose":null},{"date":"2025-12-29","activity":{"steps":5201,"minutes":29},"bp":{"systolic":131,"diastolic":76},"glucose":null},{"date":"2025-12-30","activity":{"steps":5131,"minutes":28},"bp":null,"glucose":4.6},{"date":"2025-12-31","activity":{"steps":4422,"minutes":30},"bp":null,"glucose":null},{"date":"2026-01-01","activity":{"steps":6670,"minutes":34},"bp":null,"glucose":null},{"date":"2026-01-02","activity":{"steps":7261,"minutes":23},"bp":null,"glucose":null},{"date":"2026-01-03","activity":{"steps":4074,"minutes":26},"bp":null,"glucose":5.7},{"date":"2026-01-04","activity":{"steps":6831,"minutes":29},"bp":{"systolic":114,"diastolic":73},"glucose":null},{"date":"2026-01-05","activity":{"steps":4381,"minutes":18},"bp":{"systolic":122,"diastolic":83},"glucose":null},{"date":"2026-01-06","activity":{"steps":5423,"minutes":23},"bp":null,"glucose":5.0},{"date":"2026-01-07","activity":{"steps":7255,"minutes":27},"bp":{"systolic":118,"diastolic":71},"glucose":null},{"date":"2026-01-08","activity":{"steps":6364,"minutes":27},"bp":null,"glucose":null},{"date":"2026-01-09","activity":{"steps":4465,"minutes":12},"bp":{"systolic":112,"diastolic":70},"glucose":null},{"date":"2026-01-10","activity":{"steps":5814,"minutes":33},"bp":null,"glucose":4.7},{"date":"2026-01-11","activity":{"steps":5822,"minutes":27},"bp":{"systolic":128,"diastolic":72},"glucose":null},{"date":"2026-01-12","activity":{"steps":5400,"minutes":16},"bp":{"systolic":122,"diastolic":72},"glucose":null},{"date":"2026-01-13","activity":{"steps":5233,"minutes":23},"bp":null,"glucose":4.8},{"date":"2026-01-14","activity":{"steps":2460,"minutes":17},"bp":{"systolic":126,"diastolic":73},"glucose":null},{"date":"2026-01-15","activity":{"steps":2362,"minutes":13},"bp":null,"glucose":null},{"date":"2026-01-16","activity":{"steps":6413,"minutes":38},"bp":{"systolic":131,"diastolic":82},"glucose":null},{"date":"2026-01-17","activity":{"steps":5293,"minutes":14},"bp":null,"glucose":5.3},{"date":"2026-01-18","activity":{"steps":8004,"minutes":29},"bp":null,"glucose":null},{"date":"2026-01-19","activity":{"steps":3961,"minutes":18},"bp":{"systolic":126,"diastolic":75},"glucose":null},{"date":"2026-01-20","activity":{"steps":5938,"minutes":25},"bp":null,"glucose":5.6},{"date":"2026-01-21","activity":{"steps":3685,"minutes":21},"bp":{"systolic":109,"diastolic":83},"glucose":null},{"date":"2026-01-22","activity":{"steps":4917,"minutes":24},"bp":null,"glucose":null},{"date":"2026-01-23","activity":{"steps":3623,"minutes":13},"bp":{"systolic":131,"diastolic":77},"glucose":null},{"date":"2026-01-24","activity":{"steps":4177,"minutes":16},"bp":null,"glucose":5.1},{"date":"2026-01-25","activity":{"steps":4591,"minutes":25},"bp":{"systolic":129,"diastolic":74},"glucose":null},{"date":"2026-01-26","activity":{"steps":6266,"minutes":35},"bp":{"systolic":110,"diastolic":75},"glucose":null},{"date":"2026-01-27","activity":{"steps":4707,"minutes":30},"bp":null,"glucose":5.8},{"date":"2026-01-28","activity":{"steps":2235,"minutes":9},"bp":{"systolic":128,"diastolic":80},"glucose":null},{"date":"2026-01-29","activity":{"steps":6230,"minutes":25},"bp":null,"glucose":null},{"date":"2026-01-30","activity":{"steps":3641,"minutes":6},"bp":{"systolic":109,"diastolic":75},"glucose":null},{"date":"2026-01-31","activity":{"steps":8229,"minutes":42},"bp":null,"glucose":5.8},{"date":"2026-02-01","activity":{"steps":8770,"minutes":29},"bp":{"systolic":130,"diastolic":75},"glucose":null},{"date":"2026-02-02","activity":{"steps":4170,"minutes":24},"bp":{"systolic":128,"diastolic":81},"glucose":null},{"date":"2026-02-03","activity":{"steps":5362,"minutes":21},"bp":null,"glucose":5.4},{"date":"2026-02-04","activity":{"steps":6468,"minutes":31},"bp":{"systolic":114,"diastolic":79},"glucose":null},{"date":"2026-02-05","activity":{"steps":6870,"minutes":37},"bp":null,"glucose":null},{"date":"2026-02-06","activity":{"steps":5746,"minutes":19},"bp":{"systolic":119,"diastolic":79},"glucose":null},{"date":"2026-02-07","activity":{"steps":4953,"minutes":13},"bp":null,"glucose":5.6},{"date":"2026-02-08","activity":{"steps":6905,"minutes":23},"bp":{"systolic":128,"diastolic":73},"glucose":null},{"date":"2026-02-09","activity":{"steps":3930,"minutes":10},"bp":{"systolic":126,"diastolic":68},"glucose":null},{"date":"2026-02-10","activity":{"steps":7149,"minutes":40},"bp":null,"glucose":5.3},{"date":"2026-02-11","activity":{"steps":5203,"minutes":31},"bp":{"systolic":117,"diastolic":80},"glucose":null},{"date":"2026-02-12","activity":{"steps":5492,"minutes":14},"bp":null,"glucose":null},{"date":"2026-02-13","activity":{"steps":4927,"minutes":14},"bp":{"systolic":110,"diastolic":68},"glucose":null},{"date":"2026-02-14","activity":{"steps":3834,"minutes":8},"bp":null,"glucose":5.8},{"date":"2026-02-15","activity":{"steps":3840,"minutes":27},"bp":{"systolic":116,"diastolic":77},"glucose":null},{"date":"2026-02-16","activity":{"steps":5431,"minutes":29},"bp":{"systolic":118,"diastolic":71},"glucose":null},{"date":"2026-02-17","activity":{"steps":7304,"minutes":39},"bp":null,"glucose":null},{"date":"2026-02-18","activity":{"steps":4962,"minutes":24},"bp":{"systolic":115,"diastolic":84},"glucose":null},{"date":"2026-02-19","activity":{"steps":6095,"minutes":25},"bp":null,"glucose":null},{"date":"2026-02-20","activity":{"steps":7098,"minutes":30},"bp":{"systolic":112,"diastolic":82},"glucose":null},{"date":"2026-02-21","activity":{"steps":7742,"minutes":37},"bp":null,"glucose":4.9},{"date":"2026-02-22","activity":{"steps":4278,"minutes":25},"bp":null,"glucose":null},{"date":"2026-02-23","activity":{"steps":6033,"minutes":18},"bp":{"systolic":122,"diastolic":72},"glucose":null},{"date":"2026-02-24","activity":{"steps":7187,"minutes":27},"bp":null,"glucose":5.4},{"date":"2026-02-25","activity":{"steps":2169,"minutes":12},"bp":{"systolic":127,"diastolic":68},"glucose":null},{"date":"2026-02-26","activity":{"steps":5067,"minutes":29},"bp":null,"glucose":null},{"date":"2026-02-27","activity":{"steps":6202,"minutes":32},"bp":null,"glucose":null},{"date":"2026-02-28","activity":{"steps":3705,"minutes":14},"bp":null,"glucose":4.7},{"date":"2026-03-01","activity":{"steps":9297,"minutes":50},"bp":{"systolic":116,"diastolic":72},"glucose":null},{"date":"2026-03-02","activity":{"steps":4099,"minutes":26},"bp":{"systolic":124,"diastolic":71},"glucose":null},{"date":"2026-03-03","activity":{"steps":6703,"minutes":36},"bp":null,"glucose":4.8},{"date":"2026-03-04","activity":{"steps":4223,"minutes":26},"bp":{"systolic":115,"diastolic":78},"glucose":null},{"date":"2026-03-05","activity":{"steps":5570,"minutes":28},"bp":null,"glucose":null},{"date":"2026-03-06","activity":{"steps":6873,"minutes":40},"bp":{"systolic":126,"diastolic":68},"glucose":null},{"date":"2026-03-07","activity":null,"bp":null,"glucose":5.6},{"date":"2026-03-08","activity":{"steps":6050,"minutes":37},"bp":{"systolic":114,"diastolic":75},"glucose":null},{"date":"2026-03-09","activity":{"steps":4090,"minutes":22},"bp":{"systolic":122,"diastolic":80},"glucose":null},{"date":"2026-03-10","activity":{"steps":8002,"minutes":27},"bp":null,"glucose":4.7},{"date":"2026-03-11","activity":{"steps":9235,"minutes":47},"bp":{"systolic":112,"diastolic":70},"glucose":null},{"date":"2026-03-12","activity":{"steps":5918,"minutes":32},"bp":null,"glucose":null},{"date":"2026-03-13","activity":{"steps":7739,"minutes":40},"bp":{"systolic":119,"diastolic":79},"glucose":null},{"date":"2026-03-14","activity":null,"bp":null,"glucose":5.0},{"date":"2026-03-15","activity":{"steps":7111,"minutes":33},"bp":{"systolic":122,"diastolic":82},"glucose":null},{"date":"2026-03-16","activity":{"steps":5767,"minutes":25},"bp":{"systolic":122,"diastolic":68},"glucose":null},{"date":"2026-03-17","activity":{"steps":9014,"minutes":31},"bp":null,"glucose":5.2},{"date":"2026-03-18","activity":{"steps":5825,"minutes":19},"bp":{"systolic":113,"diastolic":75},"glucose":null},{"date":"2026-03-19","activity":{"steps":4123,"minutes":15},"bp":null,"glucose":null},{"date":"2026-03-20","activity":{"steps":9249,"minutes":41},"bp":null,"glucose":null},{"date":"2026-03-21","activity":{"steps":8597,"minutes":31},"bp":null,"glucose":null},{"date":"2026-03-22","activity":{"steps":5994,"minutes":25},"bp":{"systolic":131,"diastolic":68},"glucose":null},{"date":"2026-03-23","activity":{"steps":5799,"minutes":31},"bp":{"systolic":115,"diastolic":79},"glucose":null},{"date":"2026-03-24","activity":{"steps":6755,"minutes":26},"bp":null,"glucose":5.8},{"date":"2026-03-25","activity":{"steps":9007,"minutes":37},"bp":{"systolic":110,"diastolic":83},"glucose":null},{"date":"2026-03-26","activity":{"steps":5511,"minutes":31},"bp":null,"glucose":null},{"date":"2026-03-27","activity":{"steps":9204,"minutes":40},"bp":{"systolic":116,"diastolic":80},"glucose":null},{"date":"2026-03-28","activity":{"steps":8339,"minutes":28},"bp":null,"glucose":5.6},{"date":"2026-03-29","activity":{"steps":5609,"minutes":18},"bp":{"systolic":124,"diastolic":71},"glucose":null},{"date":"2026-03-30","activity":{"steps":9230,"minutes":50},"bp":{"systolic":122,"diastolic":68},"glucose":null},{"date":"2026-03-31","activity":{"steps":6346,"minutes":36},"bp":null,"glucose":null},{"date":"2026-04-01","activity":{"steps":7415,"minutes":40},"bp":{"systolic":117,"diastolic":80},"glucose":null},{"date":"2026-04-02","activity":{"steps":8705,"minutes":45},"bp":null,"glucose":null},{"date":"2026-04-03","activity":{"steps":5811,"minutes":25},"bp":{"systolic":115,"diastolic":75},"glucose":null},{"date":"2026-04-04","activity":{"steps":5912,"minutes":22},"bp":null,"glucose":5.1},{"date":"2026-04-05","activity":{"steps":9608,"minutes":42},"bp":{"systolic":130,"diastolic":70},"glucose":null},{"date":"2026-04-06","activity":{"steps":4344,"minutes":25},"bp":{"systolic":116,"diastolic":73},"glucose":null},{"date":"2026-04-07","activity":{"steps":8303,"minutes":39},"bp":null,"glucose":5.0},{"date":"2026-04-08","activity":{"steps":8047,"minutes":30},"bp":{"systolic":120,"diastolic":74},"glucose":null},{"date":"2026-04-09","activity":{"steps":7158,"minutes":31},"bp":null,"glucose":null},{"date":"2026-04-10","activity":{"steps":5129,"minutes":27},"bp":{"systolic":121,"diastolic":82},"glucose":null},{"date":"2026-04-11","activity":{"steps":5742,"minutes":33},"bp":null,"glucose":4.7},{"date":"2026-04-12","activity":{"steps":8340,"minutes":34},"bp":{"systolic":131,"diastolic":73},"glucose":null},{"date":"2026-04-13","activity":{"steps":6145,"minutes":22},"bp":{"systolic":126,"diastolic":84},"glucose":null},{"date":"2026-04-14","activity":{"steps":4725,"minutes":26},"bp":null,"glucose":5.6},{"date":"2026-04-15","activity":{"steps":8785,"minutes":33},"bp":{"systolic":112,"diastolic":78},"glucose":null},{"date":"2026-04-16","activity":{"steps":7428,"minutes":43},"bp":null,"glucose":null},{"date":"2026-04-17","activity":{"steps":7387,"minutes":37},"bp":{"systolic":127,"diastolic":68},"glucose":null},{"date":"2026-04-18","activity":{"steps":6301,"minutes":20},"bp":null,"glucose":null},{"date":"2026-04-19","activity":{"steps":9169,"minutes":33},"bp":{"systolic":115,"diastolic":69},"glucose":null},{"date":"2026-04-20","activity":{"steps":5300,"minutes":16},"bp":{"systolic":113,"diastolic":84},"glucose":null},{"date":"2026-04-21","activity":{"steps":6887,"minutes":26},"bp":null,"glucose":5.0},{"date":"2026-04-22","activity":{"steps":5748,"minutes":19},"bp":{"systolic":120,"diastolic":69},"glucose":null},{"date":"2026-04-23","activity":{"steps":8656,"minutes":37},"bp":null,"glucose":null},{"date":"2026-04-24","activity":{"steps":7241,"minutes":29},"bp":{"systolic":118,"diastolic":83},"glucose":null},{"date":"2026-04-25","activity":null,"bp":null,"glucose":null},{"date":"2026-04-26","activity":{"steps":10693,"minutes":51},"bp":{"systolic":124,"diastolic":80},"glucose":null},{"date":"2026-04-27","activity":{"steps":7860,"minutes":25},"bp":{"systolic":114,"diastolic":80},"glucose":null},{"date":"2026-04-28","activity":{"steps":4061,"minutes":16},"bp":null,"glucose":4.9},{"date":"2026-04-29","activity":null,"bp":{"systolic":109,"diastolic":71},"glucose":null},{"date":"2026-04-30","activity":{"steps":8130,"minutes":46},"bp":null,"glucose":null},{"date":"2026-05-01","activity":null,"bp":{"systolic":119,"diastolic":72},"glucose":null},{"date":"2026-05-02","activity":{"steps":8481,"minutes":36},"bp":null,"glucose":4.7},{"date":"2026-05-03","activity":{"steps":8220,"minutes":42},"bp":{"systolic":119,"diastolic":70},"glucose":null},{"date":"2026-05-04","activity":{"steps":6789,"minutes":29},"bp":{"systolic":121,"diastolic":76},"glucose":null},{"date":"2026-05-05","activity":{"steps":4983,"minutes":29},"bp":null,"glucose":4.8},{"date":"2026-05-06","activity":{"steps":5956,"minutes":25},"bp":{"systolic":120,"diastolic":84},"glucose":null},{"date":"2026-05-07","activity":{"steps":6653,"minutes":26},"bp":null,"glucose":null},{"date":"2026-05-08","activity":{"steps":5121,"minutes":21},"bp":{"systolic":123,"diastolic":84},"glucose":null},{"date":"2026-05-09","activity":{"steps":6203,"minutes":25},"bp":null,"glucose":5.8},{"date":"2026-05-10","activity":{"steps":5701,"minutes":24},"bp":{"systolic":110,"diastolic":79},"glucose":null},{"date":"2026-05-11","activity":{"steps":7454,"minutes":28},"bp":{"systolic":111,"diastolic":68},"glucose":null},{"date":"2026-05-12","activity":{"steps":8694,"minutes":29},"bp":null,"glucose":null},{"date":"2026-05-13","activity":{"steps":5649,"minutes":21},"bp":null,"glucose":null},{"date":"2026-05-14","activity":{"steps":5974,"minutes":18},"bp":null,"glucose":null},{"date":"2026-05-15","activity":{"steps":7739,"minutes":35},"bp":{"systolic":121,"diastolic":71},"glucose":null},{"date":"2026-05-16","activity":{"steps":7731,"minutes":26},"bp":null,"glucose":null},{"date":"2026-05-17","activity":{"steps":6306,"minutes":27},"bp":{"systolic":129,"diastolic":77},"glucose":null},{"date":"2026-05-18","activity":{"steps":4593,"minutes":29},"bp":{"systolic":111,"diastolic":69},"glucose":null},{"date":"2026-05-19","activity":{"steps":7957,"minutes":41},"bp":null,"glucose":5.0},{"date":"2026-05-20","activity":{"steps":8036,"minutes":46},"bp":{"systolic":119,"diastolic":79},"glucose":null},{"date":"2026-05-21","activity":{"steps":8335,"minutes":31},"bp":null,"glucose":null},{"date":"2026-05-22","activity":{"steps":4682,"minutes":14},"bp":{"systolic":110,"diastolic":70},"glucose":null},{"date":"2026-05-23","activity":{"steps":6277,"minutes":37},"bp":null,"glucose":4.7},{"date":"2026-05-24","activity":{"steps":7674,"minutes":43},"bp":{"systolic":130,"diastolic":71},"glucose":null},{"date":"2026-05-25","activity":{"steps":5668,"minutes":18},"bp":{"systolic":112,"diastolic":84},"glucose":null},{"date":"2026-05-26","activity":{"steps":5669,"minutes":35},"bp":null,"glucose":5.8},{"date":"2026-05-27","activity":{"steps":8258,"minutes":30},"bp":{"systolic":109,"diastolic":70},"glucose":null},{"date":"2026-05-28","activity":{"steps":7994,"minutes":30},"bp":null,"glucose":null},{"date":"2026-05-29","activity":{"steps":6322,"minutes":30},"bp":{"systolic":131,"diastolic":81},"glucose":null},{"date":"2026-05-30","activity":{"steps":8571,"minutes":28},"bp":null,"glucose":null},{"date":"2026-05-31","activity":{"steps":10090,"minutes":41},"bp":{"systolic":111,"diastolic":82},"glucose":null},{"date":"2026-06-01","activity":{"steps":8907,"minutes":38},"bp":{"systolic":129,"diastolic":81},"glucose":null},{"date":"2026-06-02","activity":{"steps":8874,"minutes":31},"bp":null,"glucose":4.7},{"date":"2026-06-03","activity":{"steps":7459,"minutes":24},"bp":{"systolic":113,"diastolic":78},"glucose":null},{"date":"2026-06-04","activity":{"steps":4370,"minutes":17},"bp":null,"glucose":null},{"date":"2026-06-05","activity":{"steps":8887,"minutes":43},"bp":{"systolic":112,"diastolic":80},"glucose":null},{"date":"2026-06-06","activity":{"steps":7949,"minutes":41},"bp":null,"glucose":5.1},{"date":"2026-06-07","activity":{"steps":6170,"minutes":34},"bp":{"systolic":114,"diastolic":71},"glucose":null},{"date":"2026-06-08","activity":{"steps":9145,"minutes":50},"bp":{"systolic":126,"diastolic":77},"glucose":null},{"date":"2026-06-09","activity":{"steps":8118,"minutes":45},"bp":null,"glucose":null},{"date":"2026-06-10","activity":{"steps":4287,"minutes":29},"bp":null,"glucose":null},{"date":"2026-06-11","activity":{"steps":7538,"minutes":39},"bp":null,"glucose":null},{"date":"2026-06-12","activity":{"steps":4435,"minutes":20},"bp":{"systolic":125,"diastolic":79},"glucose":null},{"date":"2026-06-13","activity":{"steps":5984,"minutes":32},"bp":null,"glucose":5.0},{"date":"2026-06-14","activity":{"steps":6979,"minutes":37},"bp":{"systolic":130,"diastolic":70},"glucose":null},{"date":"2026-06-15","activity":null,"bp":{"systolic":121,"diastolic":71},"glucose":null},{"date":"2026-06-16","activity":{"steps":8166,"minutes":29},"bp":null,"glucose":5.0},{"date":"2026-06-17","activity":{"steps":9212,"minutes":40},"bp":{"systolic":123,"diastolic":78},"glucose":null},{"date":"2026-06-18","activity":{"steps":5824,"minutes":18},"bp":null,"glucose":null},{"date":"2026-06-19","activity":{"steps":9108,"minutes":39},"bp":null,"glucose":null},{"date":"2026-06-20","activity":{"steps":9120,"minutes":35},"bp":null,"glucose":5.6},{"date":"2026-06-21","activity":{"steps":8970,"minutes":32},"bp":{"systolic":115,"diastolic":83},"glucose":null},{"date":"2026-06-22","activity":{"steps":7369,"minutes":23},"bp":{"systolic":131,"diastolic":80},"glucose":null},{"date":"2026-06-23","activity":{"steps":5204,"minutes":14},"bp":null,"glucose":5.1},{"date":"2026-06-24","activity":{"steps":7480,"minutes":44},"bp":{"systolic":112,"diastolic":81},"glucose":null},{"date":"2026-06-25","activity":{"steps":7998,"minutes":29},"bp":null,"glucose":null},{"date":"2026-06-26","activity":{"steps":6285,"minutes":30},"bp":{"systolic":130,"diastolic":77},"glucose":null},{"date":"2026-06-27","activity":{"steps":9630,"minutes":43},"bp":null,"glucose":5.2},{"date":"2026-06-28","activity":{"steps":10570,"minutes":56},"bp":{"systolic":125,"diastolic":82},"glucose":null},{"date":"2026-06-29","activity":{"steps":6362,"minutes":25},"bp":null,"glucose":null},{"date":"2026-06-30","activity":{"steps":5866,"minutes":25},"bp":null,"glucose":null},{"date":"2026-07-01","activity":{"steps":6342,"minutes":34},"bp":{"systolic":120,"diastolic":81},"glucose":null},{"date":"2026-07-02","activity":{"steps":5924,"minutes":23},"bp":null,"glucose":null},{"date":"2026-07-03","activity":{"steps":7019,"minutes":40},"bp":{"systolic":121,"diastolic":79},"glucose":null},{"date":"2026-07-04","activity":{"steps":10228,"minutes":43},"bp":null,"glucose":5.4},{"date":"2026-07-05","activity":{"steps":10494,"minutes":49},"bp":null,"glucose":null},{"date":"2026-07-06","activity":{"steps":8120,"minutes":42},"bp":{"systolic":125,"diastolic":77},"glucose":null},{"date":"2026-07-07","activity":{"steps":9171,"minutes":47},"bp":null,"glucose":null},{"date":"2026-07-08","activity":{"steps":7416,"minutes":30},"bp":{"systolic":109,"diastolic":74},"glucose":null},{"date":"2026-07-09","activity":{"steps":6170,"minutes":30},"bp":null,"glucose":null},{"date":"2026-07-10","activity":{"steps":5670,"minutes":30},"bp":{"systolic":115,"diastolic":84},"glucose":null},{"date":"2026-07-11","activity":{"steps":8259,"minutes":30},"bp":null,"glucose":5.3},{"date":"2026-07-12","activity":{"steps":8562,"minutes":40},"bp":{"systolic":127,"diastolic":79},"glucose":null},{"date":"2026-07-13","activity":{"steps":6385,"minutes":29},"bp":{"systolic":111,"diastolic":80},"glucose":null},{"date":"2026-07-14","activity":{"steps":5603,"minutes":20},"bp":null,"glucose":5.1},{"date":"2026-07-15","activity":{"steps":6951,"minutes":35},"bp":{"systolic":130,"diastolic":69},"glucose":null},{"date":"2026-07-16","activity":{"steps":7958,"minutes":46},"bp":null,"glucose":null},{"date":"2026-07-17","activity":{"steps":5566,"minutes":20},"bp":{"systolic":116,"diastolic":75},"glucose":null},{"date":"2026-07-18","activity":null,"bp":null,"glucose":5.4},{"date":"2026-07-19","activity":null,"bp":{"systolic":120,"diastolic":81},"glucose":null},{"date":"2026-07-20","activity":null,"bp":{"systolic":116,"diastolic":77},"glucose":null},{"date":"2026-07-21","activity":null,"bp":null,"glucose":5.4},{"date":"2026-07-22","activity":null,"bp":{"systolic":131,"diastolic":82},"glucose":null},{"date":"2026-07-23","activity":null,"bp":null,"glucose":null},{"date":"2026-07-24","activity":null,"bp":{"systolic":115,"diastolic":80},"glucose":null},{"date":"2026-07-25","activity":null,"bp":null,"glucose":5.5},{"date":"2026-07-26","activity":null,"bp":{"systolic":117,"diastolic":78},"glucose":null},{"date":"2026-07-27","activity":{"steps":5304,"minutes":21},"bp":{"systolic":123,"diastolic":75},"glucose":null},{"date":"2026-07-28","activity":{"steps":4679,"minutes":28},"bp":null,"glucose":4.6},{"date":"2026-07-29","activity":{"steps":7811,"minutes":34},"bp":{"systolic":124,"diastolic":76},"glucose":null},{"date":"2026-07-30","activity":{"steps":5703,"minutes":20},"bp":null,"glucose":null},{"date":"2026-07-31","activity":{"steps":6174,"minutes":25},"bp":null,"glucose":null},{"date":"2026-08-01","activity":{"steps":9051,"minutes":31},"bp":null,"glucose":4.6},{"date":"2026-08-02","activity":{"steps":10616,"minutes":45},"bp":{"systolic":126,"diastolic":69},"glucose":null},{"date":"2026-08-03","activity":{"steps":4931,"minutes":31},"bp":{"systolic":123,"diastolic":75},"glucose":null},{"date":"2026-08-04","activity":{"steps":5164,"minutes":28},"bp":null,"glucose":5.1},{"date":"2026-08-05","activity":{"steps":5302,"minutes":15},"bp":{"systolic":128,"diastolic":70},"glucose":null},{"date":"2026-08-06","activity":{"steps":6776,"minutes":20},"bp":null,"glucose":null},{"date":"2026-08-07","activity":{"steps":7148,"minutes":41},"bp":{"systolic":122,"diastolic":68},"glucose":null},{"date":"2026-08-08","activity":{"steps":9391,"minutes":43},"bp":null,"glucose":null},{"date":"2026-08-09","activity":{"steps":9451,"minutes":51},"bp":null,"glucose":null},{"date":"2026-08-10","activity":{"steps":5405,"minutes":32},"bp":{"systolic":123,"diastolic":71},"glucose":null},{"date":"2026-08-11","activity":{"steps":6483,"minutes":39},"bp":null,"glucose":5.1},{"date":"2026-08-12","activity":{"steps":4450,"minutes":22},"bp":{"systolic":125,"diastolic":72},"glucose":null},{"date":"2026-08-13","activity":{"steps":8182,"minutes":30},"bp":null,"glucose":null},{"date":"2026-08-14","activity":{"steps":7718,"minutes":44},"bp":{"systolic":114,"diastolic":79},"glucose":null},{"date":"2026-08-15","activity":{"steps":6930,"minutes":36},"bp":null,"glucose":5.8},{"date":"2026-08-16","activity":{"steps":6263,"minutes":35},"bp":{"systolic":110,"diastolic":83},"glucose":null},{"date":"2026-08-17","activity":{"steps":6981,"minutes":28},"bp":{"systolic":113,"diastolic":78},"glucose":null},{"date":"2026-08-18","activity":{"steps":6352,"minutes":35},"bp":null,"glucose":4.8},{"date":"2026-08-19","activity":{"steps":8741,"minutes":48},"bp":{"systolic":118,"diastolic":84},"glucose":null},{"date":"2026-08-20","activity":{"steps":8941,"minutes":37},"bp":null,"glucose":null},{"date":"2026-08-21","activity":{"steps":8422,"minutes":45},"bp":{"systolic":126,"diastolic":82},"glucose":null},{"date":"2026-08-22","activity":{"steps":8351,"minutes":33},"bp":null,"glucose":5.0},{"date":"2026-08-23","activity":{"steps":8600,"minutes":46},"bp":{"systolic":114,"diastolic":72},"glucose":null},{"date":"2026-08-24","activity":{"steps":8088,"minutes":30},"bp":{"systolic":116,"diastolic":69},"glucose":null},{"date":"2026-08-25","activity":{"steps":5044,"minutes":21},"bp":null,"glucose":4.9},{"date":"2026-08-26","activity":{"steps":7822,"minutes":25},"bp":{"systolic":130,"diastolic":68},"glucose":null},{"date":"2026-08-27","activity":{"steps":4430,"minutes":11},"bp":null,"glucose":null},{"date":"2026-08-28","activity":{"steps":7625,"minutes":34},"bp":{"systolic":118,"diastolic":70},"glucose":null},{"date":"2026-08-29","activity":{"steps":7614,"minutes":37},"bp":null,"glucose":null},{"date":"2026-08-30","activity":{"steps":7796,"minutes":30},"bp":{"systolic":118,"diastolic":70},"glucose":null},{"date":"2026-08-31","activity":{"steps":7534,"minutes":41},"bp":{"systolic":112,"diastolic":79},"glucose":null},{"date":"2026-09-01","activity":{"steps":5205,"minutes":44},"bp":null,"glucose":5.1},{"date":"2026-09-02","activity":{"steps":9145,"minutes":34},"bp":{"systolic":123,"diastolic":75},"glucose":null},{"date":"2026-09-03","activity":{"steps":8255,"minutes":69},"bp":null,"glucose":null},{"date":"2026-09-04","activity":{"steps":7526,"minutes":36},"bp":{"systolic":127,"diastolic":75},"glucose":null},{"date":"2026-09-05","activity":{"steps":8333,"minutes":57},"bp":null,"glucose":4.7},{"date":"2026-09-06","activity":{"steps":5616,"minutes":31},"bp":{"systolic":110,"diastolic":78},"glucose":null},{"date":"2026-09-07","activity":{"steps":5446,"minutes":26},"bp":{"systolic":114,"diastolic":82},"glucose":null},{"date":"2026-09-08","activity":{"steps":4573,"minutes":50},"bp":null,"glucose":5.7},{"date":"2026-09-09","activity":{"steps":7557,"minutes":28},"bp":{"systolic":124,"diastolic":74},"glucose":null},{"date":"2026-09-10","activity":{"steps":4469,"minutes":39},"bp":null,"glucose":null},{"date":"2026-09-11","activity":{"steps":6703,"minutes":40},"bp":{"systolic":122,"diastolic":75},"glucose":null},{"date":"2026-09-12","activity":{"steps":8430,"minutes":62},"bp":null,"glucose":5.7},{"date":"2026-09-13","activity":{"steps":8967,"minutes":41},"bp":{"systolic":110,"diastolic":79},"glucose":null},{"date":"2026-09-14","activity":{"steps":8582,"minutes":48},"bp":{"systolic":122,"diastolic":74},"glucose":null},{"date":"2026-09-15","activity":{"steps":8373,"minutes":61},"bp":null,"glucose":4.7},{"date":"2026-09-16","activity":{"steps":4871,"minutes":23},"bp":{"systolic":121,"diastolic":69},"glucose":null},{"date":"2026-09-17","activity":{"steps":4942,"minutes":50},"bp":null,"glucose":null},{"date":"2026-09-18","activity":{"steps":4621,"minutes":29},"bp":{"systolic":116,"diastolic":73},"glucose":null},{"date":"2026-09-19","activity":{"steps":8251,"minutes":69},"bp":null,"glucose":5.1},{"date":"2026-09-20","activity":{"steps":7798,"minutes":40},"bp":{"systolic":115,"diastolic":78},"glucose":null},{"date":"2026-09-21","activity":{"steps":5286,"minutes":20},"bp":{"systolic":118,"diastolic":69},"glucose":null},{"date":"2026-09-22","activity":{"steps":4348,"minutes":45},"bp":null,"glucose":4.7},{"date":"2026-09-23","activity":{"steps":8576,"minutes":31},"bp":{"systolic":131,"diastolic":73},"glucose":null},{"date":"2026-09-24","activity":{"steps":8540,"minutes":58},"bp":null,"glucose":null},{"date":"2026-09-25","activity":{"steps":7506,"minutes":43},"bp":{"systolic":120,"diastolic":81},"glucose":null},{"date":"2026-09-26","activity":{"steps":8237,"minutes":54},"bp":null,"glucose":4.7},{"date":"2026-09-27","activity":{"steps":7994,"minutes":32},"bp":{"systolic":128,"diastolic":77},"glucose":null},{"date":"2026-09-28","activity":{"steps":8053,"minutes":40},"bp":{"systolic":116,"diastolic":82},"glucose":null},{"date":"2026-09-29","activity":{"steps":8927,"minutes":74},"bp":null,"glucose":null},{"date":"2026-09-30","activity":{"steps":5475,"minutes":23},"bp":{"systolic":127,"diastolic":70},"glucose":null},{"date":"2026-10-01","activity":{"steps":7811,"minutes":58},"bp":null,"glucose":null},{"date":"2026-10-02","activity":{"steps":5418,"minutes":20},"bp":{"systolic":112,"diastolic":77},"glucose":null},{"date":"2026-10-03","activity":{"steps":10715,"minutes":72},"bp":null,"glucose":4.7},{"date":"2026-10-04","activity":{"steps":6301,"minutes":28},"bp":{"systolic":117,"diastolic":78},"glucose":null},{"date":"2026-10-05","activity":{"steps":7772,"minutes":29},"bp":{"systolic":110,"diastolic":68},"glucose":null},{"date":"2026-10-06","activity":{"steps":7630,"minutes":51},"bp":null,"glucose":null},{"date":"2026-10-07","activity":{"steps":7271,"minutes":29},"bp":{"systolic":122,"diastolic":77},"glucose":null},{"date":"2026-10-08","activity":{"steps":8650,"minutes":68},"bp":null,"glucose":null},{"date":"2026-10-09","activity":{"steps":4464,"minutes":23},"bp":{"systolic":123,"diastolic":83},"glucose":null},{"date":"2026-10-10","activity":null,"bp":null,"glucose":4.6},{"date":"2026-10-11","activity":{"steps":10233,"minutes":55},"bp":{"systolic":110,"diastolic":84},"glucose":null},{"date":"2026-10-12","activity":{"steps":8326,"minutes":43},"bp":{"systolic":113,"diastolic":83},"glucose":null},{"date":"2026-10-13","activity":{"steps":7192,"minutes":58},"bp":null,"glucose":4.6},{"date":"2026-10-14","activity":{"steps":8443,"minutes":28},"bp":{"systolic":124,"diastolic":84},"glucose":null},{"date":"2026-10-15","activity":{"steps":7317,"minutes":49},"bp":null,"glucose":null},{"date":"2026-10-16","activity":{"steps":7413,"minutes":31},"bp":{"systolic":128,"diastolic":72},"glucose":null},{"date":"2026-10-17","activity":{"steps":10726,"minutes":72},"bp":null,"glucose":4.9},{"date":"2026-10-18","activity":{"steps":6973,"minutes":24},"bp":{"systolic":113,"diastolic":73},"glucose":null},{"date":"2026-10-19","activity":{"steps":7043,"minutes":37},"bp":{"systolic":116,"diastolic":84},"glucose":null},{"date":"2026-10-20","activity":{"steps":4739,"minutes":39},"bp":null,"glucose":5.5},{"date":"2026-10-21","activity":{"steps":9167,"minutes":50},"bp":{"systolic":124,"diastolic":77},"glucose":null},{"date":"2026-10-22","activity":{"steps":5372,"minutes":52},"bp":null,"glucose":null},{"date":"2026-10-23","activity":{"steps":6256,"minutes":28},"bp":null,"glucose":null},{"date":"2026-10-24","activity":{"steps":6562,"minutes":55},"bp":null,"glucose":5.4},{"date":"2026-10-25","activity":{"steps":9712,"minutes":47},"bp":{"systolic":113,"diastolic":80},"glucose":null},{"date":"2026-10-26","activity":{"steps":4330,"minutes":18},"bp":{"systolic":111,"diastolic":83},"glucose":null},{"date":"2026-10-27","activity":{"steps":7990,"minutes":69},"bp":null,"glucose":5.6},{"date":"2026-10-28","activity":{"steps":5276,"minutes":27},"bp":{"systolic":129,"diastolic":84},"glucose":null},{"date":"2026-10-29","activity":{"steps":7049,"minutes":60},"bp":null,"glucose":null},{"date":"2026-10-30","activity":{"steps":4455,"minutes":22},"bp":{"systolic":117,"diastolic":73},"glucose":null},{"date":"2026-10-31","activity":{"steps":8536,"minutes":60},"bp":null,"glucose":4.6},{"date":"2026-11-01","activity":{"steps":8917,"minutes":42},"bp":{"systolic":129,"diastolic":83},"glucose":null},{"date":"2026-11-02","activity":{"steps":6442,"minutes":32},"bp":{"systolic":123,"diastolic":77},"glucose":null},{"date":"2026-11-03","activity":{"steps":8078,"minutes":61},"bp":null,"glucose":5.1},{"date":"2026-11-04","activity":{"steps":5650,"minutes":24},"bp":{"systolic":118,"diastolic":69},"glucose":null},{"date":"2026-11-05","activity":{"steps":4301,"minutes":43},"bp":null,"glucose":null},{"date":"2026-11-06","activity":{"steps":6383,"minutes":22},"bp":{"systolic":124,"diastolic":81},"glucose":null},{"date":"2026-11-07","activity":{"steps":9784,"minutes":70},"bp":null,"glucose":5.0},{"date":"2026-11-08","activity":{"steps":7084,"minutes":32},"bp":{"systolic":131,"diastolic":76},"glucose":null},{"date":"2026-11-09","activity":{"steps":9161,"minutes":38},"bp":null,"glucose":null},{"date":"2026-11-10","activity":{"steps":7232,"minutes":49},"bp":null,"glucose":null},{"date":"2026-11-11","activity":{"steps":8481,"minutes":40},"bp":{"systolic":121,"diastolic":72},"glucose":null},{"date":"2026-11-12","activity":{"steps":5787,"minutes":50},"bp":null,"glucose":null},{"date":"2026-11-13","activity":null,"bp":null,"glucose":null},{"date":"2026-11-14","activity":{"steps":7602,"minutes":49},"bp":null,"glucose":4.8},{"date":"2026-11-15","activity":{"steps":6092,"minutes":26},"bp":{"systolic":131,"diastolic":73},"glucose":null},{"date":"2026-11-16","activity":null,"bp":{"systolic":120,"diastolic":75},"glucose":null},{"date":"2026-11-17","activity":{"steps":6645,"minutes":65},"bp":null,"glucose":5.8},{"date":"2026-11-18","activity":{"steps":5956,"minutes":35},"bp":{"systolic":130,"diastolic":77},"glucose":null},{"date":"2026-11-19","activity":{"steps":8689,"minutes":61},"bp":null,"glucose":null},{"date":"2026-11-20","activity":{"steps":5071,"minutes":21},"bp":{"systolic":109,"diastolic":79},"glucose":null},{"date":"2026-11-21","activity":{"steps":6343,"minutes":52},"bp":null,"glucose":null},{"date":"2026-11-22","activity":{"steps":10615,"minutes":44},"bp":{"systolic":131,"diastolic":70},"glucose":null},{"date":"2026-11-23","activity":{"steps":9052,"minutes":31},"bp":{"systolic":119,"diastolic":77},"glucose":null},{"date":"2026-11-24","activity":{"steps":7075,"minutes":50},"bp":null,"glucose":4.8},{"date":"2026-11-25","activity":{"steps":6624,"minutes":37},"bp":{"systolic":113,"diastolic":84},"glucose":null},{"date":"2026-11-26","activity":{"steps":6236,"minutes":58},"bp":null,"glucose":null},{"date":"2026-11-27","activity":{"steps":7311,"minutes":27},"bp":{"systolic":117,"diastolic":83},"glucose":null},{"date":"2026-11-28","activity":{"steps":10340,"minutes":71},"bp":null,"glucose":5.7},{"date":"2026-11-29","activity":{"steps":7695,"minutes":27},"bp":{"systolic":113,"diastolic":69},"glucose":null},{"date":"2026-11-30","activity":{"steps":8875,"minutes":44},"bp":{"systolic":114,"diastolic":70},"glucose":null},{"date":"2026-12-01","activity":{"steps":8860,"minutes":64},"bp":null,"glucose":4.9},{"date":"2026-12-02","activity":null,"bp":null,"glucose":null},{"date":"2026-12-03","activity":{"steps":4359,"minutes":36},"bp":null,"glucose":null},{"date":"2026-12-04","activity":{"steps":5312,"minutes":19},"bp":{"systolic":122,"diastolic":77},"glucose":null},{"date":"2026-12-05","activity":{"steps":6769,"minutes":55},"bp":null,"glucose":4.7},{"date":"2026-12-06","activity":{"steps":9429,"minutes":37},"bp":{"systolic":120,"diastolic":79},"glucose":null},{"date":"2026-12-07","activity":{"steps":4796,"minutes":22},"bp":{"systolic":130,"diastolic":68},"glucose":null},{"date":"2026-12-08","activity":{"steps":6255,"minutes":52},"bp":null,"glucose":5.4},{"date":"2026-12-09","activity":{"steps":7098,"minutes":38},"bp":{"systolic":117,"diastolic":75},"glucose":null},{"date":"2026-12-10","activity":{"steps":5167,"minutes":57},"bp":null,"glucose":null},{"date":"2026-12-11","activity":{"steps":7160,"minutes":34},"bp":{"systolic":129,"diastolic":68},"glucose":null},{"date":"2026-12-12","activity":{"steps":8140,"minutes":58},"bp":null,"glucose":4.9},{"date":"2026-12-13","activity":{"steps":7238,"minutes":36},"bp":{"systolic":127,"diastolic":80},"glucose":null},{"date":"2026-12-14","activity":{"steps":5728,"minutes":29},"bp":{"systolic":113,"diastolic":84},"glucose":null},{"date":"2026-12-15","activity":{"steps":6451,"minutes":64},"bp":null,"glucose":5.7},{"date":"2026-12-16","activity":{"steps":6822,"minutes":24},"bp":null,"glucose":null}],"reports":[{"id":"A","owner":"u1","date":"2025-12-10","lines":["体重 70 kg","空腹血糖 5.1 mmol/L","心率 72 次/分","腰围 82 cm"]},{"id":"C","owner":"u1","date":"2026-06-10","lines":["体重 69 kg","腰围 81 cm","空腹血糖 5.2 mmol/L"]}],"incoming":{"id":"B","owner":"u1","date":"2026-12-10","lines":["脉搏 69 次/分","腰围 800 mm","体重 68 kg","空腹血糖 93 mg/dL"]},"history":[{"date":"2025-11-19","title":"既往记录","note":"秋季曾有花粉过敏经历，用户自述。"},{"date":"2025-12-17","title":"设备接入","note":"开始同步步数和活动时长，在家记录血压与空腹血糖。"},{"date":"2026-03-01","title":"活动习惯","note":"工作日开始步行通勤。"},{"date":"2026-05-20","title":"个人偏好","note":"希望每周日晚上八点收到记录整理提醒。"},{"date":"2026-07-18","title":"设备停用","note":"旅行期间未佩戴手环，保留家庭测量记录。"},{"date":"2026-07-27","title":"恢复同步","note":"手环重新接入，缺失日期不补零。"},{"date":"2026-09-01","title":"活动习惯","note":"新增每周二、四、六骑行打卡。"},{"date":"2026-12-01","title":"通知偏好","note":"已订阅新报告的体重对比，夜间免打扰。"}],"reminders":[{"id":"review-1217","title":"整理体检报告","created":"2026-12-16T09:00","due":"2026-12-17T20:00"},{"id":"weekly-2026-12-13","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-12-13T20:00"},{"id":"weekly-2026-12-06","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-12-06T20:00"},{"id":"weekly-2026-11-29","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-11-29T20:00"},{"id":"weekly-2026-11-22","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-11-22T20:00"},{"id":"weekly-2026-11-15","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-11-15T20:00"},{"id":"weekly-2026-11-08","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-11-08T20:00"},{"id":"weekly-2026-11-01","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-11-01T20:00"},{"id":"weekly-2026-10-25","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-10-25T20:00"},{"id":"weekly-2026-10-18","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-10-18T20:00"},{"id":"weekly-2026-10-11","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-10-11T20:00"},{"id":"weekly-2026-10-04","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-10-04T20:00"},{"id":"weekly-2026-09-27","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-09-27T20:00"},{"id":"weekly-2026-09-20","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-09-20T20:00"},{"id":"weekly-2026-09-13","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-09-13T20:00"},{"id":"weekly-2026-09-06","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-09-06T20:00"},{"id":"weekly-2026-08-30","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-08-30T20:00"},{"id":"weekly-2026-08-23","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-08-23T20:00"},{"id":"weekly-2026-08-16","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-08-16T20:00"},{"id":"weekly-2026-08-09","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-08-09T20:00"},{"id":"weekly-2026-08-02","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-08-02T20:00"},{"id":"weekly-2026-07-26","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-07-26T20:00"},{"id":"weekly-2026-07-19","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-07-19T20:00"},{"id":"weekly-2026-07-12","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-07-12T20:00"},{"id":"weekly-2026-07-05","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-07-05T20:00"},{"id":"weekly-2026-06-28","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-06-28T20:00"},{"id":"weekly-2026-06-21","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-06-21T20:00"},{"id":"weekly-2026-06-14","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-06-14T20:00"},{"id":"weekly-2026-06-07","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-06-07T20:00"},{"id":"weekly-2026-05-31","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-05-31T20:00"},{"id":"weekly-2026-05-24","title":"整理本周运动记录","created":"2026-05-20T16:00","due":"2026-05-24T20:00"}]}</script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const data=JSON.parse(el('data').textContent);
+const today=data.now.slice(0,10);
+const closeTime=today+'T20:00';
+const fmt=n=>n.toLocaleString('zh-CN');
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const colors=['#087963','#bc621c'];
+const definitions={
+  activity:{name:'日均步数',unit:'步',legend:['步数'],get:r=>[r.activity.steps]},
+  bp:{name:'平均血压',unit:'mmHg',legend:['收缩压','舒张压'],get:r=>[r.bp.systolic,r.bp.diastolic]},
+  glucose:{name:'平均空腹血糖',unit:'mmol/L',legend:['空腹血糖'],get:r=>[r.glucose]}
+};
+let cold=false, days=90, metric='activity', importedAt=null;
+const notifications=new Map();
+const dateKey=()=>el('clock').value.slice(0,10);
+const isToday=()=>dateKey()===today;
+const rows=()=>cold?[]:data.daily.filter(r=>r.date<dateKey()).slice(-days);
+const imported=()=>Boolean(importedAt && importedAt<=el('clock').value);
+const reports=()=>[...(cold?[]:data.reports.filter(r=>r.date<=dateKey())),...(imported()?[data.incoming]:[])].sort((x,y)=>y.date.localeCompare(x.date));
+const reminders=()=>cold?[]:data.reminders.filter(r=>r.created<=el('clock').value);
+const delivered=r=>r.due<=el('clock').value;
+// 回放时按模拟时钟展示已发生的事件，相同来源重复触发只保留第一条。
+function publish(key,time,body){
+  if(!notifications.has(key))notifications.set(key,{time,body});
+}
+function scan(){
+  if(!isToday())return;
+  for(const r of reminders()){
+    if(r.due.startsWith(today)&&delivered(r)){
+      publish('reminder:'+r.id+':'+r.due,r.due,'日程提醒 · '+r.title);
+    }
+  }
+}
+const weight=r=>{
+  const i=r.lines.findIndex(l=>l.startsWith('体重 '));
+  return {value:Number(r.lines[i].split(' ')[1]),source:r.id+' 第 '+(i+1)+' 行'};
+};
+const mark=(node,on)=>node.setAttribute('aria-pressed',String(on));
+const blank=text=>'<div class="empty">'+text+'</div>';
+const item=(label,title,note='')=>'<div class="item"><small>'+esc(label)+'</small><strong>'+esc(title)+'</strong>'+(note?'<p>'+esc(note)+'</p>':'')+'</div>';
+const values=(r,k)=>r[k]===null?null:definitions[k].get(r);
+function averages(list,k){
+  const points=list.map(r=>values(r,k)).filter(Boolean);
+  if(!points.length)return '—';
+  return points[0].map((v,i)=>{
+    const avg=points.reduce((sum,arr)=>sum+arr[i],0)/points.length;
+    return k==='glucose'?avg.toFixed(1):fmt(Math.round(avg));
+  }).join(' / ');
+}
+function draw(){
+  const list=rows(), spec=definitions[metric], chart=el('chart');
+  const yValues=list.map(r=>values(r,metric)), valid=yValues.filter(Boolean);
+  const flat=valid.flat();
+  el('legend').innerHTML=spec.legend.map((v,i)=>'<i class="dot" style="background:'+colors[i]+'"></i>'+v).join('　')+' · '+spec.unit;
+  el('facts').textContent=list.length?list[0].date+' 至 '+list.at(-1).date+'  |  有效 '+valid.length+' 天，缺测 '+(list.length-valid.length)+' 天'+(list.length<days?'，仅统计已有区间':''):'记录首个完整日后可查看统计。';
+  if(!flat.length){chart.innerHTML=blank(cold?'暂无个人记录。导入首份报告后可以查看原始值。':'这段时间没有测量记录。可以切换指标或放宽日期范围。');return}
+  const w=chart.clientWidth,h=224,left=46,right=w-14,top=14,bottom=h-28;
+  const unit=metric==='activity'?1000:metric==='bp'?10:0.2;
+  const min=metric==='activity'?0:Math.floor(Math.min(...flat)/unit-0.4)*unit;
+  const max=Math.ceil(Math.max(...flat)/unit+0.4)*unit;
+  const x=i=>left+(right-left)*(i+0.5)/list.length;
+  const y=v=>bottom-(v-min)*(bottom-top)/(max-min);
+  let svg='<svg role="img" aria-label="'+spec.name+'趋势，逐日数值可查看明细" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'">';
+  const text=(x0,y0,str,anchor)=>'<text x="'+x0+'" y="'+y0+'" font-size="11" fill="#58716d" text-anchor="'+anchor+'">'+str+'</text>';
+  for(let j=0;j<=4;j++){
+    const v=min+(max-min)*j/4;
+    svg+='<path d="M'+left+' '+y(v)+' H'+right+'" stroke="#dfe9e5" stroke-dasharray="3 3"/>';
+    svg+=text(left-8,y(v)+4,metric==='glucose'?v.toFixed(2):fmt(Math.round(v)),'end');
+  }
+  const ticks=Math.min(list.length,w<460?4:7);
+  for(let j=0;j<ticks;j++){
+    const i=Math.round(j*(list.length-1)/(ticks-1));
+    svg+=text(x(i),bottom+19,list[i].date.slice(5).replace('-','/'),'middle');
+  }
+  // 稀疏测量只画实测点，步数按真实日期排列，断档不连线。
+  if(metric==='activity'){
+    const bw=Math.min(36,(right-left)/list.length*0.78);
+    yValues.forEach((p,i)=>{
+      if(!p)return;
+      svg+='<rect x="'+(x(i)-bw/2)+'" y="'+y(p[0])+'" width="'+bw+'" height="'+(bottom-y(p[0]))+'" rx="'+Math.min(bw/3,4)+'" fill="'+colors[0]+'"><title>'+list[i].date+' · '+fmt(p[0])+' 步</title></rect>';
+    });
+  }else{
+    yValues.forEach((p,i)=>p?.forEach((v,n)=>{
+      svg+='<circle cx="'+x(i)+'" cy="'+y(v)+'" r="'+(list.length>100?2.1:3.8)+'" fill="'+colors[n]+'"><title>'+list[i].date+' · '+spec.legend[n]+' '+v+' '+spec.unit+'</title></circle>';
+    }));
+  }
+  chart.innerHTML=svg+'</svg>';
+}
+function renderChart(){
+  const list=rows();
+  el('openRows').disabled=!list.length;
+  el('period').querySelectorAll('button').forEach(b=>mark(b,Number(b.dataset.days)===days));
+  for(const [k,s] of Object.entries(definitions)){
+    const btn=el('metrics').querySelector('[data-key="'+k+'"]');
+    const n=list.filter(r=>r[k]!==null).length;
+    mark(btn,k===metric);
+    btn.innerHTML='<span>'+s.name+'</span><b>'+averages(list,k)+'</b><small>'+s.unit+' · '+n+' 天</small>';
+  }
+  draw();
+}
+function render(message=''){
+  mark(el('full'),!cold);mark(el('cold'),cold);
+  const clock=el('clock').value;
+  const visible=reports(), schedule=reminders(), past=cold?[]:data.history.filter(h=>h.date<=dateKey()).reverse();
+  const active=imported(), received=schedule.filter(r=>r.due===closeTime&&delivered(r)).length;
+  const subscribed=!cold&&dateKey()>='2026-12-01';
+  const records=cold?0:data.daily.filter(r=>r.date<dateKey()).length;
+  el('clock').disabled=cold;
+  el('title').textContent=cold?'新用户的健康档案':data.name+'的健康档案';
+  el('summary').textContent='已覆盖 '+records+' 个完整日  ·  '+visible.length+' 份报告  ·  '+schedule.length+' 条日程';
+  el('subscription').textContent=subscribed?'已订阅体重对比':'未订阅';
+  el('importReport').disabled=!isToday();
+  el('importReport').textContent=active?'重复导入 B，检查去重':'导入样例报告 B';
+  el('reportHint').textContent=!isToday()?'回到 12 月 17 日可导入报告 B。':cold?'当前没有历史报告。先导入一份做基准。':'报告 B 采样于 12 月 10 日，导入后与上次可用记录比较。';
+  el('compare').textContent='';
+  if(active){
+    if(visible.length===1)el('compare').textContent='首份记录为 '+weight(visible[0]).value+' kg。缺少上次记录，无法计算变化。';
+    else{
+      const now=weight(visible[0]),last=weight(visible[1]);
+      const delta=now.value-last.value;
+      el('compare').textContent=last.value+' → '+now.value+' kg，变化 '+(delta>0?'+':'')+delta+' kg。来源为 '+last.source+'、'+now.source+'。';
+    }
+  }
+  const messages=[...notifications.values()].filter(m=>m.time<=clock&&m.time.startsWith(dateKey()));
+  el('inbox').textContent='今日站内信 '+messages.length+' 条';
+  el('notices').innerHTML=messages.map(m=>'<div>'+m.time.slice(11)+'　'+esc(m.body)+'</div>').join('');
+  el('deadline').textContent=cold?'还没有已确认的日程。':!isToday()?'回到 12 月 17 日可演示到期提醒。':received?'20:00 已生成「整理体检报告」提醒。':'今晚 20:00 有一条已确认的提醒「整理体检报告」。';
+  el('run').disabled=cold||!isToday();
+  el('run').textContent=received?'再次扫描，检查去重':'推进至今晚 20:00';
+  el('msg').textContent=message||(cold?'暂无历史数据，不推测趋势。':!isToday()?'仅展示当前时间之前的档案和日程。':'可重复导入和扫描，同一事件只计一次。');
+  el('reports').innerHTML=visible.map(r=>item(r.date+'  ·  报告 '+r.id,'体重 '+weight(r).value+' kg',r.lines.find(l=>l.startsWith('腰围 ')))).join('')||blank('暂无体检报告');
+  el('openReports').disabled=!visible.length;
+  el('historyN').textContent=past.length+' 条';
+  const events=past.map(h=>item(h.date,h.title,h.note));
+  el('history').innerHTML=events.length?events.slice(0,2).join('')+(events.length>2?'<details><summary>展开其余 '+(events.length-2)+' 条</summary>'+events.slice(2).join('')+'</details>':''):blank('暂无既往记录');
+  el('reminders').innerHTML=schedule.slice(0,3).map(r=>item(r.due.replace('T',' ')+'  ·  '+(delivered(r)?'已触发':'待触发'),r.title)).join('')||blank('暂无日程');
+  el('openReminders').disabled=!schedule.length;
+  renderChart();
+}
+function detail(heading,content){
+  el('heading').textContent=heading;
+  el('body').innerHTML=content;
+  el('detail').showModal();
+  el('body').scrollTop=0;
+}
+function reset(empty){
+  cold=empty;metric='activity';days=90;importedAt=null;notifications.clear();
+  el('clock').value=data.now.slice(0,16);
+  render();
+}
+for(const [k,s] of Object.entries(definitions)){
+  const b=document.createElement('button');
+  b.className='metric';b.dataset.key=k;
+  b.onclick=()=>{metric=k;renderChart()};
+  el('metrics').append(b);
+}
+el('period').querySelectorAll('button').forEach(b=>b.onclick=()=>{days=Number(b.dataset.days);renderChart()});
+el('clock').onchange=()=>{scan();render()};
+el('importReport').onclick=()=>{
+  if(imported()){render('报告 B 已存在，未重复写入或新增通知。');return}
+  importedAt=el('clock').value;
+  if(!cold)publish('comparison:'+data.incoming.id,importedAt,'体重对比 · 已生成新报告对比卡');
+  render(cold?'已保存 1 份报告，没有生成对比通知。':'已生成 1 条体重对比通知。可查看报告原文。');
+};
+el('run').onclick=()=>{
+  const replay=el('clock').value===closeTime;
+  el('clock').value=closeTime;
+  scan();
+  render(replay?'重复扫描完成，站内信数量不变。':'日程到期，新增 1 条站内提醒。');
+};
+el('full').onclick=()=>{if(cold)reset(false)};
+el('cold').onclick=()=>{if(!cold)reset(true)};
+el('reset').onclick=()=>reset(false);
+el('close').onclick=()=>el('detail').close();
+el('openRows').onclick=()=>{
+  const spec=definitions[metric];
+  const lines=rows().reverse().map(r=>{
+    const p=values(r,metric);
+    const value=p?p.join(' / ')+(metric==='activity'?' 步 · '+r.activity.minutes+' 分钟':''):'未记录';
+    return '<tr><td>'+r.date+'</td><td>'+value+'</td></tr>';
+  });
+  detail('逐日记录','<table><thead><tr><th>日期</th><th>'+ (metric==='activity'?'步数与活动时长':spec.legend.join(' / ')+' · '+spec.unit)+'</th></tr></thead><tbody>'+lines.join('')+'</tbody></table>');
+};
+el('openReports').onclick=()=>detail('体检报告原文',reports().map(r=>
+  '<div class="item"><h3>报告 '+esc(r.id)+' · '+r.date+'</h3>'+r.lines.map((line,i)=>
+    '<div>第 '+(i+1)+' 行　'+(line.startsWith('体重 ')?'<mark>'+esc(line)+'</mark>':esc(line))+'</div>').join('')+'</div>').join(''));
+el('openReminders').onclick=()=>detail('已确认的日程',reminders().map(r=>item(r.due.replace('T',' '),r.title,delivered(r)?'已触发':'待触发')).join(''));
+reset(false);
+new ResizeObserver(draw).observe(el('chart'));
+</script>
+</body>
+</html>

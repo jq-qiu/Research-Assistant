@@ -1,0 +1,12 @@
+{"id":"Q01","group":"single","question":"设备 A 当前版本把夜间睡眠时长存在哪个字段，单位是什么？","evidence":["K07"],"answerable":true,"expected":"SLP_M，分钟"}
+{"id":"Q02","group":"single","question":"设备 B 记录夜间中断次数的字段叫什么？","evidence":["K11"],"answerable":true,"expected":"W_CNT"}
+{"id":"Q03","group":"single","question":"设备 A 第二版的每日步数字段是什么？","evidence":["K12"],"answerable":true,"expected":"STEP_D"}
+{"id":"Q04","group":"single","question":"风铃项目只分析哪个指标？","evidence":["K10"],"answerable":true,"expected":"每日步数"}
+{"id":"Q05","group":"multi","question":"H1 队列使用的夜间睡眠时长字段以什么为单位？","evidence":["K04","K07"],"answerable":true,"expected":"分钟"}
+{"id":"Q06","group":"multi","question":"夜航团队要读取原始记录中的哪个字段，单位是什么？","evidence":["K02","K05","K07"],"answerable":true,"expected":"SLP_M，分钟"}
+{"id":"Q07","group":"multi","question":"晨光和岛屿使用的夜间睡眠时长原始单位分别是什么，能否直接相减？","evidence":["K01","K03","K04","K06","K07","K08"],"answerable":true,"expected":"晨光用分钟，岛屿用秒，统一单位后再计算"}
+{"id":"Q08","group":"multi","question":"晨光和夜航使用不同队列，它们采集睡眠时长时的设备与协议版本相同吗？","evidence":["K01","K02","K04","K05"],"answerable":true,"expected":"相同，都是设备 A 第 2 版协议"}
+{"id":"Q09","group":"multi","question":"风铃实际使用的原始字段代码是什么？","evidence":["K10","K05","K12"],"answerable":true,"expected":"STEP_D，不能沿 H2 误选睡眠时长字段"}
+{"id":"Q10","group":"missing","question":"晨光项目有多少人参加？","evidence":[],"answerable":false,"expected":"缺少样本量"}
+{"id":"Q11","group":"missing","question":"哪个研究的设备经验证精度最高？","evidence":[],"answerable":false,"expected":"缺少精度评估"}
+{"id":"Q12","group":"missing","question":"夜航和岛屿各自的平均睡眠时间相差几分钟？","evidence":[],"answerable":false,"expected":"缺少统计结果，字段单位无法推出平均时长"}
