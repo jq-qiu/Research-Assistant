@@ -1,16 +1,32 @@
 # InsightAgent · 自主数据分析与深度研究
 
-用户想知道，为什么新老访客的转化率都提高了，整体转化率却从 8.4% 降到 4.6%。InsightAgent 将从原始记录复算指标，根据新发现追加分析，并让报告中的每个数字都能追溯到计算依据。
+为什么新老访客的转化率都提高了，整体转化率却从 8.4% 降到 4.6%？InsightAgent 读取本地汇总表，让对话模型按需选择分析工具。工具用 DuckDB 计算指标，模型根据返回结果继续调查或给出回答。
 
-**当前进度** 已有本地分析模块、对话与检索模型客户端、合成数据和自动化测试。暂未实现自然语言规划、LangGraph 任务执行、断点恢复、研究工具和交互界面。下图是目标设计。
+**第一阶段** 已支持命令行提问、原生异步 Agent 循环、四个只读分析工具、实时运行事件和调用预算。目前按轮选择动作。多步计划的持久化、重启恢复、研究工具和前端在后续阶段实现。下图是目标架构。
 
-[开发计划与验收场景](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py) · [回归测试](backend/tests/test_analysis.py)
+[运行时设计与面试问题](docs/runtime-v1.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
+
+## 运行第一阶段
+
+在仓库根目录打开 PowerShell。首次使用请按下方“模型服务”配置本机桥接，再执行以下命令。选择任意一条提问即可，每次都启动独立任务。
+
+```powershell
+Set-Location backend
+uv sync --locked
+uv run --locked python -X utf8 -m app --csv ../examples/segments.csv "只查 7 月整体转化率，给出分子和分母"
+uv run --locked python -X utf8 -m app --csv ../examples/segments.csv "为什么 7 月整体转化率比 6 月低？是新访客表现变差了吗？"
+uv run --locked python -X utf8 -m app --csv ../examples/missing_visits.csv "7 月整体转化率是多少？"
+```
+
+前两条应看到工具事件和最终回答。第三条应请求补充 `visits` 并以退出码 2 结束，补齐后可用完整 CSV 重新运行。加 `--jsonl` 可逐行读取事件。只处理有权使用的小型本地表，输入表头为 `month,visitor_type,visits,conversions`。问题、汇总数值和分组标签会随对话经桥接发送给模型，原始文件路径和完整 CSV 不作为工具参数发送。
+
+在 `backend` 目录执行 `uv run --locked python -X utf8 ../evals/check_agent.py` 可一次验收以上三条路径。这会真实调用对话模型，消耗额度。评测只检查关键数字和工具路径，不评定整段解释是否正确。
 
 ![InsightAgent 目标架构](docs/insightagent-architecture.png)
 
 ## 在本地验证
 
-在仓库根目录打开终端。项目使用 Python 3.15 和 uv，依赖由 `uv.lock` 锁定。首次同步可能需要联网下载依赖。以下用例不需要模型密钥。
+从仓库根目录开始。项目使用 Python 3.15 和 uv，依赖由 `uv.lock` 锁定。首次同步可能需要联网下载依赖。以下用例不需要模型密钥。
 
 ```powershell
 Set-Location backend
@@ -31,9 +47,10 @@ uv run --locked python -X utf8 ../evals/check_examples.py
 | 目录 | 用途 |
 |---|---|
 | [backend/app/tools](backend/app/tools) | 已实现的表格校验、汇总、趋势反转识别和构成分解 |
+| [backend/app/runtime](backend/app/runtime) | 模型循环、工具执行、事件、权限、状态与预算 |
 | [backend/tests](backend/tests) | 后端回归测试 |
 | [backend/app/models](backend/app/models) | 对话、工具调用请求、向量生成和重排序，以及可选的连通性检查 |
-| [backend/app](backend/app) 中的其余包 | 已预留 API、运行时、规划、MCP、记忆、上下文、研究和检索位置 |
+| [backend/app](backend/app) 中的其余包 | 已预留 API、规划、MCP、记忆、上下文、研究和检索位置 |
 | [examples](examples) 与 [evals](evals) | 合成输入和独立复算，避免将参考答案传给模型 |
 | [frontend](frontend) 与 [skills](skills) | 预留的界面和任务技能目录 |
 | [docs](docs) | 架构和开发计划 |

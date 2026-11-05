@@ -1,0 +1,68 @@
+"""命令行运行一次基于真实模型的转化率分析任务。"""
+
+import argparse
+import asyncio
+import csv
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+from app.models.client import ModelClient
+from app.runtime.agent import Agent
+from app.runtime.budget import Budget
+from app.runtime.events import Event
+from app.tools.analysis import load_table
+from app.tools.data_tools import SYSTEM_PROMPT, data_registry
+
+
+def display(event: Event) -> None:
+    data = event.data
+    prefix = f"[+{event.elapsed_ms}ms]"
+    if event.kind == "run.started":
+        print(prefix, "运行开始", event.run_id)
+    elif event.kind == "turn.started":
+        print(prefix, f"第 {event.turn} 轮，等待模型决策")
+    elif event.kind == "tool.failed" and data["code"] == "needs_input":
+        print(prefix, data["name"], "需要补充信息")
+    elif event.kind.startswith("tool."):
+        print(prefix, event.kind, data["name"], data.get("summary", ""))
+    elif event.kind.startswith("run."):
+        print(prefix, event.kind, data.get("reason", ""))
+        if "answer" in data:
+            print(data["answer"])
+    sys.stdout.flush()
+
+
+def json_line(event: Event) -> None:
+    print(json.dumps(asdict(event), ensure_ascii=False), flush=True)
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("question", help="分析问题")
+    parser.add_argument("--csv", type=Path, required=True, help="已授权的本地汇总表")
+    parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
+    parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
+    parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
+    parser.add_argument("--max-tokens", type=int, default=Budget.max_tokens, help="每轮模型输出上限")
+    parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
+    parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
+    args = parser.parse_args()
+    try:
+        budget = Budget(max_turns=args.max_turns, max_calls=args.max_calls,
+                        timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout)
+        table = load_table(args.csv)
+        async with ModelClient() as model:
+            agent = Agent(model, data_registry(table), SYSTEM_PROMPT, budget)
+            result = await agent.run(args.question, on_event=json_line if args.jsonl else display)
+    except (ValueError, OSError, csv.Error) as exc:
+        parser.error(str(exc))
+    return {"completed": 0, "needs_input": 2, "stopped": 3, "failed": 1}[result.status]
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(asyncio.run(main()))
+    except KeyboardInterrupt:
+        raise SystemExit(130)
