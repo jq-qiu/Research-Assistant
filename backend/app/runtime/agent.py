@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+from app.context.history import recent_messages
+from app.memory.session import Session, SessionError
 from app.models.client import ModelError
 from app.tools.registry import ToolRegistry
 
@@ -22,27 +24,40 @@ class Agent:
     system_prompt: str
     budget: Budget = Budget()
     policy: Policy = Policy()
+    session: Session | None = None
 
     async def run(self, question: str, *, on_event: EventSink | None = None) -> RunResult:
         if not question.strip():
             raise ValueError("请输入分析问题")
-        state = State([
-            {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": question},
-        ], on_event or (lambda _: None))
+        state = State([{"role": "system", "content": self.system_prompt}], on_event or (lambda _: None))
         state.emit("run.started")
         try:
             async with asyncio.timeout(self.budget.timeout):
-                return await run_loop(state, self.model, self.registry, self.policy, self.budget)
+                if self.session:
+                    revision, pairs = await asyncio.to_thread(self.session.load, self.budget.max_history_pairs)
+                    history = recent_messages(pairs, self.budget.max_history_chars)
+                    state.messages.extend(history)
+                    state.emit("session.loaded", session=self.session.name,
+                               revision=revision, history_pairs=len(history) // 2)
+                state.messages.append({"role": "user", "content": question})
+                result = await run_loop(state, self.model, self.registry, self.policy, self.budget)
+            if self.session and result.status == "completed":
+                await asyncio.to_thread(self.session.append, revision, state.run_id, question, result.answer)
         except TimeoutError:
-            return state.finish("stopped", "deadline", "运行超出总时间预算。")
+            result = state.result("stopped", "deadline", "运行超出总时间预算。")
         except ModelError as exc:
-            return state.finish("failed", "model_error", str(exc))
+            result = state.result("failed", "model_error", str(exc))
         except ProtocolError as exc:
-            return state.finish("failed", "protocol_error", str(exc))
+            result = state.result("failed", "protocol_error", str(exc))
+        except SessionError as exc:
+            result = state.result("failed", "session_error", str(exc))
         except asyncio.CancelledError:
             state.emit("run.cancelled")
             raise
+        # 等会话写入成功后再发布完成事件，避免失败或冲突时误报成功。
+        state.emit(f"run.{result.status}", reason=result.reason, answer=result.answer,
+                   turns=result.turns, calls=result.calls)
+        return result
 
     async def stream(self, question: str) -> AsyncIterator[Event]:
         queue: asyncio.Queue[Event | None] = asyncio.Queue()

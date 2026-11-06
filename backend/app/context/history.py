@@ -1,0 +1,17 @@
+"""在字符预算内选取连续的最近问答，不拆开一问一答。"""
+
+
+def recent_messages(newest_first: list[tuple[str, str]], max_chars: int) -> list[dict]:
+    selected = []
+    for question, answer in newest_first:
+        size = len(question) + len(answer)
+        if size > max_chars:
+            break
+        selected.append((question, answer))
+        max_chars -= size
+
+    messages = []
+    for question, answer in reversed(selected):
+        messages.append({"role": "user", "content": question})
+        messages.append({"role": "assistant", "content": answer})
+    return messages

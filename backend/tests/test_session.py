@@ -1,0 +1,135 @@
+"""分离进程间保留的问答和每次运行重新产生的分析证据。"""
+
+import io
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import AsyncMock, patch
+
+from app import __main__ as cli
+from app.context.history import recent_messages
+from app.memory.session import Session, SessionError
+from app.runtime.agent import Agent
+from app.runtime.budget import Budget
+from app.tools.analysis import load_table
+from app.tools.data_tools import SYSTEM_PROMPT, data_registry
+
+
+CSV = Path(__file__).resolve().parents[2] / "examples" / "segments.csv"
+
+
+def calculate(month: str) -> dict:
+    return {"tool_calls": [{
+        "id": "a", "type": "function",
+        "function": {"name": "calculate_conversion_rate", "arguments": json.dumps({"month": month})},
+    }]}
+
+
+class SessionTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "local" / "sessions.sqlite3"
+        self.table = load_table(CSV)
+        self.session = Session("转化率", self.table.version, self.path)
+        self.model = AsyncMock()
+
+    def agent(self, **limits):
+        return Agent(self.model, data_registry(self.table), SYSTEM_PROMPT,
+                     Budget(**limits), session=self.session)
+
+    async def cli_run(self, *args, csv=CSV):
+        output = io.StringIO()
+        argv = ["app", "--jsonl", "--csv", str(csv), *args]
+        with (patch.object(cli, "SESSION_DB", self.path), patch("sys.argv", argv),
+              patch.object(cli, "ModelClient") as client, redirect_stdout(output)):
+            client.return_value.__aenter__.return_value = self.model
+            code = await cli.main()
+        return code, [json.loads(line) for line in output.getvalue().splitlines()]
+
+    async def test_cli_does_not_persist_without_session(self):
+        self.model.chat.side_effect = [calculate("2026-07"), {"content": "4.6%"}]
+        code, events = await self.cli_run("七月")
+        self.assertEqual(code, 0)
+        self.assertFalse(self.path.exists())
+        self.assertNotIn("session.loaded", [event["kind"] for event in events])
+
+    async def test_followup_restores_only_completed_pairs_and_recomputes(self):
+        self.model.chat.side_effect = [
+            calculate("2026-07"), {"content": "4.6%", "reasoning_content": "内部推理"},
+            calculate("2026-06"), {"content": "8.4%"},
+        ]
+        first, events = await self.cli_run("--session", "转化率", "七月")
+        second, resumed = await self.cli_run("--session", "转化率", "上个月呢")
+        self.assertEqual((first, second), (0, 0))
+        self.assertNotEqual(events[0]["run_id"], resumed[0]["run_id"])
+        self.assertEqual(resumed[1]["data"], {"session": "转化率", "revision": 1, "history_pairs": 1})
+        self.assertEqual(self.model.chat.await_args_list[2].args[0][1:], [
+            {"role": "user", "content": "七月"}, {"role": "assistant", "content": "4.6%"},
+            {"role": "user", "content": "上个月呢"},
+        ])
+        self.assertEqual(resumed[-1]["data"]["calls"], 1)
+        self.assertEqual(self.session.load(1), (2, [("上个月呢", "8.4%")]))
+        other = Session("另一会话", self.table.version, self.path)
+        self.assertEqual(other.load(4), (0, []))
+
+    async def test_different_contents_blocked_before_model_call(self):
+        self.session.append(0, "old", "七月", "4.6%")
+        edited = self.path.parent / "changed.csv"
+        edited.write_bytes(CSV.read_bytes() + b"\n")
+        code, events = await self.cli_run("--session", "转化率", "上个月呢", csv=edited)
+        self.assertEqual(code, 1)
+        self.assertEqual(events[-1]["data"]["reason"], "session_error")
+        self.assertNotIn("4.6%", str(events))
+        self.model.chat.assert_not_awaited()
+
+    async def test_old_answer_cannot_replace_evidence_or_save_failed_question(self):
+        self.session.append(0, "old", "七月", "4.6%")
+        self.model.chat.return_value = {"content": "4.6%"}
+        run = await self.agent().run("再算一次")
+        self.assertEqual(run.reason, "no_evidence")
+        self.assertFalse(run.evidence)
+        self.model.chat.return_value = calculate("2026-07")
+        stopped = await self.agent(max_turns=1).run("未完成")
+        self.assertEqual(stopped.reason, "turn_limit")
+        self.assertEqual(self.session.load(4), (1, [("七月", "4.6%")]))
+
+    async def test_stale_writer_never_announces_completion(self):
+        async def decide(messages, **options):
+            if messages[-1]["role"] == "user":
+                self.session.append(0, "other", "抢先提交", "已完成")
+                return calculate("2026-06")
+            return {"content": "过期的回答"}
+
+        self.model.chat.side_effect = decide
+        events = [event async for event in self.agent().stream("六月")]
+        self.assertEqual([e.kind for e in events if e.kind.startswith("run.")], ["run.started", "run.failed"])
+        self.assertEqual(events[-1].data["reason"], "session_error")
+        self.assertEqual(self.session.load(4), (1, [("抢先提交", "已完成")]))
+
+    def test_recent_history_is_contiguous_and_chronological(self):
+        pairs = [("三", "丙"), ("二", "乙"), ("一", "甲")]
+        self.assertEqual([m["content"] for m in recent_messages(pairs, 5)], ["二", "乙", "三", "丙"])
+        self.assertEqual(recent_messages([("长问题", "长回答"), *pairs], 4), [])
+
+    def test_concurrent_writers_report_one_conflict(self):
+        ready = Barrier(2, timeout=5)
+
+        def submit(name):
+            revision, _ = self.session.load(4)
+            ready.wait()
+            try:
+                self.session.append(revision, name, name, "回答")
+            except SessionError as exc:
+                self.assertIn("已有新回答", str(exc))
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            saved = list(pool.map(submit, ["甲", "乙"]))
+        self.assertEqual(sum(saved), 1)
+        self.assertEqual(self.session.load(4)[0], 1)

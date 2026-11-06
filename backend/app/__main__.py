@@ -8,6 +8,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from app.memory.session import Session
 from app.models.client import ModelClient
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
@@ -16,11 +17,19 @@ from app.tools.analysis import load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 
 
+SESSION_DB = Path(__file__).resolve().parents[2] / ".insightagent" / "sessions.sqlite3"
+
+
 def display(event: Event) -> None:
     data = event.data
     prefix = f"[+{event.elapsed_ms}ms]"
     if event.kind == "run.started":
         print(prefix, "运行开始", event.run_id)
+    elif event.kind == "session.loaded":
+        if data["revision"]:
+            print(prefix, f"继续会话 {data['session']}，已载入最近 {data['history_pairs']} 组问答")
+        else:
+            print(prefix, "新会话", data["session"])
     elif event.kind == "turn.started":
         print(prefix, f"第 {event.turn} 轮，等待模型决策")
     elif event.kind == "tool.failed" and data["code"] == "needs_input":
@@ -42,6 +51,7 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("question", help="分析问题")
     parser.add_argument("--csv", type=Path, required=True, help="已授权的本地汇总表")
+    parser.add_argument("--session", help="在本地保存或继续同名会话，要求 CSV 内容一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
     parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
@@ -53,8 +63,9 @@ async def main() -> int:
         budget = Budget(max_turns=args.max_turns, max_calls=args.max_calls,
                         timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout)
         table = load_table(args.csv)
+        session = Session(args.session, table.version, SESSION_DB) if args.session is not None else None
         async with ModelClient() as model:
-            agent = Agent(model, data_registry(table), SYSTEM_PROMPT, budget)
+            agent = Agent(model, data_registry(table), SYSTEM_PROMPT, budget, session=session)
             result = await agent.run(args.question, on_event=json_line if args.jsonl else display)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))

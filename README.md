@@ -2,7 +2,7 @@
 
 为什么新老访客的转化率都提高了，整体转化率却从 8.4% 降到 4.6%？InsightAgent 读取本地汇总表，让对话模型按需选择分析工具。工具用 DuckDB 计算指标，模型根据返回结果继续调查或给出回答。
 
-**第一阶段** 已支持命令行提问、原生异步 Agent 循环、四个只读分析工具、实时运行事件和调用预算。目前按轮选择动作。多步计划的持久化、重启恢复、研究工具和前端在后续阶段实现。下图是目标架构。
+**当前进度** 已支持命令行提问、原生异步 Agent 循环、四个只读分析工具、实时运行事件和调用预算。第二阶段已加入[会话追问](#会话追问)，可以关闭终端再接着问。中途停止的任务还不能从断点继续，研究工具和前端也在后续计划中。
 
 [运行时设计与面试问题](docs/runtime-v1.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
 
@@ -21,6 +21,21 @@ uv run --locked python -X utf8 -m app --csv ../examples/missing_visits.csv "7 �
 前两条应看到工具事件和最终回答。第三条应请求补充 `visits` 并以退出码 2 结束，补齐后可用完整 CSV 重新运行。加 `--jsonl` 可逐行读取事件。只处理有权使用的小型本地表，输入表头为 `month,visitor_type,visits,conversions`。问题、汇总数值和分组标签会随对话经桥接发送给模型，原始文件路径和完整 CSV 不作为工具参数发送。
 
 在 `backend` 目录执行 `uv run --locked python -X utf8 ../evals/check_agent.py` 可一次验收以上三条路径。这会真实调用对话模型，消耗额度。评测只检查关键数字和工具路径，不评定整段解释是否正确。
+
+## 会话追问
+
+在 `backend` 目录执行以下两条命令。指定同一个 `--session` 名称即可跨进程继续。省略这个选项时，程序独立运行，不读写会话库。
+
+```powershell
+uv run --locked python -X utf8 -m app --session 经营分析 --csv ../examples/segments.csv "只查 2026 年 7 月的整体转化率，附分子和分母。"
+uv run --locked python -X utf8 -m app --session 经营分析 --csv ../examples/segments.csv "那上个月同一指标呢？也要分子和分母。"
+```
+
+首次应得到 7 月的 460 / 10,000，第二次应重新查询 6 月，得到 840 / 10,000。每次都有新的运行 ID 和独立的证据、预算。加 `--jsonl` 后可查看 `session.loaded` 事件中的会话名、先前成功问答总数 `revision` 和本次载入组数 `history_pairs`。
+
+- **保存范围** 成功后在仓库的 `.insightagent/sessions.sqlite3` 明文保存会话名、问题、最终回答、运行 ID、数据指纹和问答序号。该目录已被 Git 忽略。会话库不保存工具调用原文或模型内部推理。
+- **追问范围** 默认最多发送最近 4 组完整问答，合计不超过 6000 个字符。超出部分保留在本地。若最近一组就超限，本次不带历史，请在问题中明确月份和指标。
+- **数据变化** 会话首次成功后绑定 CSV 的 SHA-256。即使文件名相同，内容变化也会在调用模型前停止。分析新数据时请换一个会话名。两个追问基于同一版本同时提交时只保存先完成写入的一次，另一次会提示重新提交。
 
 ![InsightAgent 目标架构](docs/insightagent-architecture.png)
 
@@ -48,9 +63,10 @@ uv run --locked python -X utf8 ../evals/check_examples.py
 |---|---|
 | [backend/app/tools](backend/app/tools) | 已实现的表格校验、汇总、趋势反转识别和构成分解 |
 | [backend/app/runtime](backend/app/runtime) | 模型循环、工具执行、事件、权限、状态与预算 |
+| [backend/app/memory](backend/app/memory) 和 [backend/app/context](backend/app/context) | 持久化成功问答，按上下文预算选择近期完整问答 |
 | [backend/tests](backend/tests) | 后端回归测试 |
 | [backend/app/models](backend/app/models) | 对话、工具调用请求、向量生成和重排序，以及可选的连通性检查 |
-| [backend/app](backend/app) 中的其余包 | 已预留 API、规划、MCP、记忆、上下文、研究和检索位置 |
+| [backend/app](backend/app) 中的其余包 | 已预留 API、规划、MCP、研究和检索位置 |
 | [examples](examples) 与 [evals](evals) | 合成输入和独立复算，避免将参考答案传给模型 |
 | [frontend](frontend) 与 [skills](skills) | 预留的界面和任务技能目录 |
 | [docs](docs) | 架构和开发计划 |

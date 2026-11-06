@@ -34,8 +34,6 @@ class State:
         elapsed = round((monotonic() - self.started) * 1000)
         self.sink(Event(self.run_id, self.seq, self.turns, elapsed, kind, data))
 
-    def finish(self, status: str, reason: str, answer: str) -> RunResult:
-        self.emit(f"run.{status}", reason=reason, answer=answer,
-                  turns=self.turns, calls=self.calls)
+    def result(self, status: str, reason: str, answer: str) -> RunResult:
         return RunResult(self.run_id, status, reason, answer,
                          self.turns, self.calls, tuple(self.evidence))
