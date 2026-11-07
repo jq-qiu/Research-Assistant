@@ -1,8 +1,10 @@
 """真实桥接的三条验收路径。只传入合成表和问题，调用会消耗对话模型额度。"""
 
 import json
+import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,17 +15,27 @@ CASES = [
 ]
 
 
+def _normalize(line: str) -> str:
+    """只去掉百分比和百分点的小数尾零，保留日期、符号和分母。"""
+    return re.sub(r"[0-9]+\.[0-9]+(?=%| 个百分点)", lambda m: m[0].rstrip("0").rstrip("."), line.strip())
+
+
 def matches_report(name: str, answer: str) -> bool:
-    """按样例独立核验月份、分子分母、贡献归属与方向，不依赖生产端排版函数。"""
-    lines = answer.splitlines()
-    july = "2026-07 整体转化率 4.6%（460 / 10000）"
-    if name == "单月查询":
-        return lines == [july]
-    return (lines[:2] == ["2026-06 整体转化率 8.4%（840 / 10000）", july]
-            and "新访客转化率 2% → 3%，流量占比 20% → 80%。" in lines
-            and "老访客转化率 10% → 11%，流量占比 80% → 20%。" in lines
-            and "组内贡献 +1.00 个百分点，构成贡献 -4.80 个百分点，合计变化 -3.80 个百分点。" in lines
-            and "各组转化率均提高，但流量结构变化的影响更大，整体转化率反而下降。" in lines)
+    """本组样例采用固定渲染格式，按独立参考值核对每一行，不允许重复或新增断言。"""
+    expected = ["2026-07 整体转化率 4.6%（460 / 10000）"]
+    if name == "变化归因":
+        expected.extend([
+            "2026-06 整体转化率 8.4%（840 / 10000）",
+            "新访客转化率 2% → 3%，流量占比 20% → 80%。",
+            "老访客转化率 10% → 11%，流量占比 80% → 20%。",
+            "固定 2026-06 的流量构成，2026-07 的整体转化率为 9.4%。",
+            "组内贡献 +1 个百分点，构成贡献 -4.8 个百分点，合计变化 -3.8 个百分点。",
+            "各组转化率均提高，但流量结构变化的影响更大，整体转化率反而下降。",
+            "这些数据只能描述指标变化，不能单独证明渠道或投放原因。",
+        ])
+    elif name != "单月查询":
+        return False
+    return Counter(_normalize(line) for line in answer.splitlines() if line.strip()) == Counter(expected)
 
 
 def check(name: str, filename: str, question: str) -> bool:
