@@ -10,6 +10,10 @@ from unittest.mock import patch
 import httpx
 
 from app.models.client import ModelClient, ModelError
+from app.models.usage import RunUsage, TokenUsage
+from app.runtime.agent import Agent
+from app.tools.analysis import Dataset
+from app.tools.data_tools import data_registry
 
 
 class ModelClientTests(unittest.IsolatedAsyncioTestCase):
@@ -32,6 +36,51 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
 
     def client(self, handler):
         return ModelClient(self.env, transport=httpx.MockTransport(handler))
+
+    def test_bad_usage_is_unknown_and_zero_is_valid(self):
+        self.assertEqual(TokenUsage.parse({"prompt_tokens": 12, "completion_tokens": 0}),
+                         TokenUsage(12, 0, 12))
+        for bad in (None, [], {}, {"prompt_tokens": 1}, {"prompt_tokens": 0, "completion_tokens": False},
+                    {"prompt_tokens": "7", "completion_tokens": 1},
+                    {"prompt_tokens": 4, "completion_tokens": -1},
+                    {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 2}):
+            self.assertIsNone(TokenUsage.parse(bad))
+
+    async def test_per_turn_usage_never_enters_messages_or_another_run(self):
+        def respond(request):
+            body = json.loads(request.content)
+            self.assertNotIn("prompt_tokens", request.content.decode())
+            final = body["messages"][-1]["role"] == "tool"
+            message = {"content": "20%"} if final else {"tool_calls": [{
+                "type": "function", "id": "q",
+                "function": {"name": "calculate_conversion_rate", "arguments": "{}"},
+            }]}
+            reply = {"choices": [{"message": message}]}
+            if not final or body["messages"][1]["content"] == "完整":
+                reply["usage"] = {"prompt_tokens": 30 if final else 10, "completion_tokens": 2,
+                                  "completion_tokens_details": {"reasoning_tokens": 1}}
+            return httpx.Response(200, json=reply)
+
+        events = []
+        table = Dataset("样本", (("2026-07", "访客", 5, 1),), ())
+        async with self.client(respond) as client:
+            agent = Agent(client, data_registry(table), "系统")
+            full = await agent.run("完整", on_event=events.append)
+            partial = await agent.run("缺一轮")
+        self.assertEqual(full.status, "completed")
+        self.assertEqual(full.usage, RunUsage(2, 0, 40, 4, 44))
+        self.assertEqual(partial.usage, RunUsage(1, 1, 10, 2, 12))
+        self.assertEqual([(e.turn, e.data["total_tokens"]) for e in events if e.kind == "model.usage"],
+                         [(1, 12), (2, 32)])
+        self.assertEqual(events[-1].data["usage"]["total_tokens"], 44)
+
+    async def test_truncated_reply_still_reports_usage(self):
+        payload = {"usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+                   "choices": [{"finish_reason": "length", "message": {"content": "截断"}}]}
+        async with self.client(lambda _: httpx.Response(200, json=payload)) as client:
+            run = await Agent(client, data_registry(Dataset("样本", (), ())), "系统").run("分析")
+        self.assertEqual(run.reason, "model_error")
+        self.assertEqual(run.usage, RunUsage(1, 0, 10, 4, 14))
 
     async def test_separate_keys_tools_and_token_rotation(self):
         def respond(request):

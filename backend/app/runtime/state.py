@@ -1,8 +1,10 @@
 """每次运行独享的状态，工具执行结果与外部事件分离。"""
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from time import monotonic
 from uuid import uuid4
+
+from app.models.usage import RunUsage, TokenUsage
 
 from .events import Event, EventSink
 
@@ -16,6 +18,7 @@ class RunResult:
     turns: int
     calls: int
     evidence: tuple[dict, ...]
+    usage: RunUsage
 
 
 @dataclass
@@ -28,6 +31,15 @@ class State:
     turns: int = 0
     calls: int = 0
     evidence: list[dict] = field(default_factory=list)
+    token_records: list[TokenUsage] = field(default_factory=list)
+
+    def record_usage(self, usage: TokenUsage) -> None:
+        self.token_records.append(usage)
+        self.emit("model.usage", **asdict(usage))
+
+    @property
+    def usage(self) -> RunUsage:
+        return RunUsage.summarize(self.token_records, self.turns)
 
     def emit(self, kind: str, **data) -> None:
         self.seq += 1
@@ -36,4 +48,4 @@ class State:
 
     def result(self, status: str, reason: str, answer: str) -> RunResult:
         return RunResult(self.run_id, status, reason, answer,
-                         self.turns, self.calls, tuple(self.evidence))
+                         self.turns, self.calls, tuple(self.evidence), self.usage)

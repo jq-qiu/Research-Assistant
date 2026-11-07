@@ -192,6 +192,8 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         agent = Agent(self.model, self.registry, "系统提示", Budget(timeout=0.02))
         result = await agent.run("测试")
         self.assertEqual(result.reason, "deadline")
+        self.assertEqual(result.usage.missing_turns, 1)
+        self.assertIsNone(result.usage.total_tokens)
         result = await self.run_case(ModelError("网络超时"))
         self.assertEqual(result.reason, "model_error")
 

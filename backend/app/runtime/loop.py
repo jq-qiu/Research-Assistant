@@ -2,6 +2,7 @@
 
 from typing import Protocol
 
+from app.models.usage import UsageSink
 from app.tools.registry import ToolRegistry
 
 from .budget import Budget
@@ -13,7 +14,7 @@ from .state import RunResult, State
 
 class ChatModel(Protocol):
     async def chat(self, messages: list[dict], *, tools: list[dict],
-                   max_tokens: int) -> dict: ...
+                   max_tokens: int, on_usage: UsageSink) -> dict: ...
 
 
 async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
@@ -23,7 +24,8 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
     while state.turns < budget.max_turns:
         state.turns += 1
         state.emit("turn.started")
-        message = await model.chat(list(state.messages), tools=schemas, max_tokens=budget.max_tokens)
+        message = await model.chat(list(state.messages), tools=schemas,
+                                   max_tokens=budget.max_tokens, on_usage=state.record_usage)
         assistant, calls = parse_turn(message)
         if not calls:
             state.emit("turn.finished", batch_size=0)

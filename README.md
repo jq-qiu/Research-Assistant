@@ -22,6 +22,12 @@ uv run --locked python -X utf8 -m app --csv ../examples/missing_visits.csv "7 �
 
 在 `backend` 目录执行 `uv run --locked python -X utf8 ../evals/check_agent.py` 可一次验收以上三条路径。这会真实调用对话模型，消耗额度。评测只检查关键数字和工具路径，不评定整段解释是否正确。
 
+## 查看模型用量
+
+命令行显示每轮输入和输出 Token，以及本次运行的已知合计。`--jsonl` 的 `model.usage` 事件只包含服务返回的有效计数，按 `run_id` 和 `turn` 关联。终态事件的 `data.usage` 和 Python 的 `RunResult.usage` 提供相同的汇总字段。
+
+`reported_turns` 和 `missing_turns` 分别表示有计数和缺失的请求数。缺失时只统计已知部分，全部缺失时数量为 `null`。截断响应若附有用量仍计入。当前只统计对话服务，未折算实际费用。
+
 ## 会话追问
 
 在 `backend` 目录执行以下两条命令。指定同一个 `--session` 名称即可跨进程继续。省略这个选项时，程序独立运行，不读写会话库。

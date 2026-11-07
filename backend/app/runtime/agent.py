@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from app.context.history import recent_messages
 from app.memory.session import Session, SessionError
@@ -52,11 +52,11 @@ class Agent:
         except SessionError as exc:
             result = state.result("failed", "session_error", str(exc))
         except asyncio.CancelledError:
-            state.emit("run.cancelled")
+            state.emit("run.cancelled", usage=asdict(state.usage))
             raise
         # 等会话写入成功后再发布完成事件，避免失败或冲突时误报成功。
         state.emit(f"run.{result.status}", reason=result.reason, answer=result.answer,
-                   turns=result.turns, calls=result.calls)
+                   turns=result.turns, calls=result.calls, usage=asdict(result.usage))
         return result
 
     async def stream(self, question: str) -> AsyncIterator[Event]:

@@ -32,12 +32,20 @@ def display(event: Event) -> None:
             print(prefix, "新会话", data["session"])
     elif event.kind == "turn.started":
         print(prefix, f"第 {event.turn} 轮，等待模型决策")
+    elif event.kind == "model.usage":
+        print(prefix, f"本轮 Token 输入 {data['prompt_tokens']}，输出 {data['completion_tokens']}")
     elif event.kind == "tool.failed" and data["code"] == "needs_input":
         print(prefix, data["name"], "需要补充信息")
     elif event.kind.startswith("tool."):
         print(prefix, event.kind, data["name"], data.get("summary", ""))
     elif event.kind.startswith("run."):
         print(prefix, event.kind, data.get("reason", ""))
+        usage = data["usage"]
+        if usage["reported_turns"]:
+            print(f"已知 Token 合计 {usage['total_tokens']}（输入 {usage['prompt_tokens']}，"
+                  f"输出 {usage['completion_tokens']}）")
+        if usage["missing_turns"]:
+            print(f"另有 {usage['missing_turns']} 轮用量未知")
         if "answer" in data:
             print(data["answer"])
     sys.stdout.flush()
