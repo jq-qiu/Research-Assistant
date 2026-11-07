@@ -21,6 +21,8 @@ from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 
 SESSION_DB = Path(__file__).resolve().parents[2] / ".insightagent" / "sessions.sqlite3"
 CHECKPOINT_DIR = SESSION_DB.parent / "checkpoints"
+_STEPS = {"overall": "总体", "groups": "分组", "decomposition": "贡献分解", "report": "报告核验"}
+_STATUS = {"ready": "可执行", "blocked": "等待", "completed": "完成"}
 
 
 def display(event: Event) -> None:
@@ -32,8 +34,12 @@ def display(event: Event) -> None:
         print(prefix, "从检查点继续", event.run_id)
     elif event.kind == "checkpoint.replayed":
         print(prefix, "任务已经结束，读取原有结果", event.run_id)
-    elif event.kind == "plan.revised":
-        print(prefix, f"修订计划至第 {data['revision']} 版", data["code"])
+    elif event.kind in {"plan.created", "plan.revised"}:
+        steps = "、".join(f"{_STEPS[s['id']]}（{_STATUS[s['status']]}）" for s in data["steps"])
+        reason = "，发现趋势反转" if data.get("code") == "reversal" else ""
+        print(prefix, f"计划第 {data['revision']} 版{reason}", steps)
+    elif event.kind == "evidence.reused":
+        print(prefix, "使用已有计算结果重新核验")
     elif event.kind == "evidence.invalidated":
         print(prefix, "数据已更换，重新计算相关指标")
     elif event.kind == "session.loaded":
