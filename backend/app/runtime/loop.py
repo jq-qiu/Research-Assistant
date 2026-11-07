@@ -40,7 +40,9 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
 async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
                    policy: Policy, budget: Budget) -> RunResult:
     schemas = policy.schemas(registry)
+    question = state.messages[-1]["content"]
     previous = None
+    last_gap = None
     while state.turns < budget.max_turns:
         state.turns += 1
         state.emit("turn.started")
@@ -49,6 +51,20 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
             state.emit("turn.finished", batch_size=0)
             if not state.evidence:
                 return state.result("failed", "no_evidence", "没有成功的计算结果，无法确认回答。")
+            if registry.verifier:
+                review = registry.verifier(question, state.evidence)
+                if review.feedback:
+                    state.emit("verification.failed", code=review.code)
+                    gap = (review.code, len(state.evidence))
+                    if gap == last_gap or state.turns == budget.max_turns or state.calls == budget.max_calls:
+                        return state.result("failed", "insufficient_evidence", review.feedback)
+                    last_gap = gap
+                    state.messages.extend([assistant, {
+                        "role": "user", "content": "本次任务证据不足，请补查后再结束。" + review.feedback,
+                    }])
+                    continue
+                state.emit("verification.passed", code=review.code)
+                return state.result("completed", "answered", review.answer)
             return state.result("completed", "answered", assistant["content"])
 
         # 超额批次整体拒绝，避免先执行一部分才发现没有剩余预算。

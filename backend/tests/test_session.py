@@ -92,11 +92,12 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(events[0]["run_id"], resumed[0]["run_id"])
         self.assertEqual(resumed[1]["data"], {"session": "转化率", "revision": 1, "history_pairs": 1})
         self.assertEqual(self.model.chat.await_args_list[2].args[0][1:], [
-            {"role": "user", "content": "七月"}, {"role": "assistant", "content": "4.6%"},
+            {"role": "user", "content": "七月"},
+            {"role": "assistant", "content": "2026-07 整体转化率 4.6%（460 / 10000）"},
             {"role": "user", "content": "上个月呢"},
         ])
         self.assertEqual(resumed[-1]["data"]["calls"], 1)
-        self.assertEqual(self.session.load(1), (2, [("上个月呢", "8.4%")]))
+        self.assertEqual(self.session.load(1), (2, [("上个月呢", "2026-06 整体转化率 8.4%（840 / 10000）")]))
         other = Session("另一会话", self.table.version, self.path)
         self.assertEqual(other.load(4), (0, []))
 

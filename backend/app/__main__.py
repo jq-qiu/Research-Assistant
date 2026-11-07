@@ -38,6 +38,10 @@ def display(event: Event) -> None:
         print(prefix, f"本轮 Token 输入 {data['prompt_tokens']}，输出 {data['completion_tokens']}")
     elif event.kind in {"model.succeeded", "model.failed", "model.cancelled"}:
         print(prefix, f"本轮模型请求耗时 {data['duration_ms']}ms")
+    elif event.kind == "verification.failed":
+        print(prefix, "分析证据不足", data["code"])
+    elif event.kind == "verification.passed":
+        print(prefix, "分析证据已核对")
     elif event.kind == "tool.failed" and data["code"] == "needs_input":
         print(prefix, data["name"], "需要补充信息")
     elif event.kind.startswith("tool."):

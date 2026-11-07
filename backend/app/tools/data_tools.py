@@ -8,6 +8,7 @@ from pydantic import Field
 from . import analysis
 from .base import Arguments, NeedsInput, Output, Tool, ToolError
 from .registry import ToolRegistry
+from .verification import verify_conversion
 
 
 SYSTEM_PROMPT = """你是电商数据分析助手。请用简洁中文回答，只依据当前工具返回的计算结果。
@@ -17,7 +18,7 @@ SYSTEM_PROMPT = """你是电商数据分析助手。请用简洁中文回答，�
 若问变化原因，比较整体和分组，发现趋势反转时再用构成分解工具，报告基准期、两期总体转化率、
 组内贡献和构成贡献（单位是百分点）。描述性分解不能证明投放等业务原因。
 不猜列、月份或数字，不手算替代工具。参数出错时按提示修正，不重复已完成步骤。
-缺少必要数据时请求用户补充。证据充分即结束，直接给出答案，不展示内部思考。"""
+缺少必要数据时请求用户补充。证据充分后简短结束，程序会依据本次工具的数值生成报告，不展示内部思考。"""
 
 
 type Month = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
@@ -108,4 +109,5 @@ def data_registry(table: analysis.Dataset) -> ToolRegistry:
         Tool("calculate_conversion_rate", "以总转化量除以总访问量，查询整体转化率", RateArgs, overall),
         Tool("group_by_analysis", "按访客类型对比两个月，检查分组与整体方向是否相反", CompareArgs, groups),
         Tool("decompose_metrics", "固定基准月访客结构，分解组内变化和构成变化的贡献", CompareArgs, decompose),
+        verifier=verify_conversion,
     )

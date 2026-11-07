@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from app.runtime.agent import Agent
+from app.runtime.budget import Budget
 from app.tools.analysis import Dataset, load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 
@@ -38,6 +39,71 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.evidence[0]["data"], {
             "2026-07": {"visits": 10000, "conversions": 460, "rate_pct": 4.6},
         })
+
+    async def test_month_mismatch_requests_fresh_evidence(self):
+        self.model.chat.side_effect = [
+            request("calculate_conversion_rate", month="2026-06"), {"content": "8.4%"},
+            request("calculate_conversion_rate", month="2026-07"), {"content": "仍然是8.4%"},
+        ]
+        run = await self.agent().run("2026 年 7 月转化率是多少")
+        self.assertEqual((run.status, run.calls), ("completed", 2))
+        self.assertEqual(run.answer, "2026-07 整体转化率 4.6%（460 / 10000）")
+
+    async def test_single_month_ignores_other_months_and_negated_requests(self):
+        self.model.chat.side_effect = [request("calculate_conversion_rate"), {"content": "已完成"}]
+        run = await self.agent().run("只查七月整体转化率，不用分析原因")
+        self.assertEqual(run.answer, "2026-07 整体转化率 4.6%（460 / 10000）")
+        self.assertEqual(run.calls, 1)
+
+    async def test_premature_answer_leads_to_targeted_checks_and_grounded_report(self):
+        self.model.chat.side_effect = [
+            request("calculate_conversion_rate", month="2026-07"), {"content": "新访客变差了"},
+            request("group_by_analysis", **PERIODS), {"content": "投放出了问题"},
+            request("decompose_metrics", **PERIODS), {"content": "组内贡献 -4.8，构成贡献 +1.0"},
+        ]
+        events = []
+        run = await self.agent().run("为什么7月比6月下降了？", on_event=events.append)
+        self.assertEqual((run.status, run.calls, run.turns), ("completed", 3, 6))
+        self.assertEqual([e.data["code"] for e in events if e.kind == "verification.failed"],
+                         ["missing_groups", "missing_decomposition"])
+        self.assertIn("group_by_analysis", self.model.chat.await_args_list[2].args[0][-1]["content"])
+        self.assertIn("decompose_metrics", self.model.chat.await_args_list[4].args[0][-1]["content"])
+        self.assertIn("新访客转化率 2% → 3%", run.answer)
+        self.assertIn("组内贡献 +1.00 个百分点，构成贡献 -4.80 个百分点，合计变化 -3.80 个百分点", run.answer)
+        self.assertNotIn("投放出了问题", run.answer)
+        self.assertNotIn("新访客变差", str(events))
+
+    async def test_decomposition_must_match_group_periods(self):
+        table = Dataset("扩展样本", self.table.rows + (("2026-08", "老访客", 100, 10),
+                                                         ("2026-08", "新访客", 100, 3)), ())
+        self.model.chat.side_effect = [
+            request("group_by_analysis", **PERIODS),
+            request("decompose_metrics", baseline_month="2026-06", comparison_month="2026-08"),
+            {"content": "已完成"}, {"content": "直接结束"},
+        ]
+        run = await self.agent(table).run("2026-06 至 2026-07 的下降原因")
+        self.assertEqual((run.status, run.reason), ("failed", "insufficient_evidence"))
+        self.assertIn("2026-06 至 2026-07", run.answer)
+
+    async def test_verification_cannot_exceed_budget(self):
+        for budget in (Budget(max_turns=2), Budget(max_calls=1)):
+            self.model.chat.side_effect = [
+                request("calculate_conversion_rate", month="2026-07"), {"content": "推测下降原因"},
+            ]
+            run = await Agent(self.model, data_registry(self.table), SYSTEM_PROMPT, budget).run("下降原因")
+            self.assertEqual((run.status, run.reason, run.turns), ("failed", "insufficient_evidence", 2))
+
+    async def test_direction_and_contributions_are_computed_from_input(self):
+        table = Dataset("反向样例", tuple(
+            ("2026-07" if m == "2026-06" else "2026-06", g, v, c) for m, g, v, c in self.table.rows
+        ), ())
+        self.model.chat.side_effect = [
+            request("group_by_analysis", **PERIODS), request("decompose_metrics", **PERIODS),
+            {"content": "整体下降了"},
+        ]
+        result = await self.agent(table).run("为什么整体转化率提高了")
+        self.assertIn("组内贡献 -1.00 个百分点，构成贡献 +4.80 个百分点，合计变化 +3.80 个百分点", result.answer)
+        self.assertIn("整体转化率反而提高", result.answer)
 
     async def test_new_decision_is_based_on_the_last_observation(self):
         async def decide(messages, **options):

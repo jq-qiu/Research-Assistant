@@ -1,7 +1,6 @@
 """真实桥接的三条验收路径。只传入合成表和问题，调用会消耗对话模型额度。"""
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +11,19 @@ CASES = [
     ("变化归因", "segments.csv", "为什么 7 月整体转化率相较 6 月下降了？是新访客表现变差了吗？请用数据验证。"),
     ("缺少分母", "missing_visits.csv", "7 月整体转化率是多少？"),
 ]
+
+
+def matches_report(name: str, answer: str) -> bool:
+    """按样例独立核验月份、分子分母、贡献归属与方向，不依赖生产端排版函数。"""
+    lines = answer.splitlines()
+    july = "2026-07 整体转化率 4.6%（460 / 10000）"
+    if name == "单月查询":
+        return lines == [july]
+    return (lines[:2] == ["2026-06 整体转化率 8.4%（840 / 10000）", july]
+            and "新访客转化率 2% → 3%，流量占比 20% → 80%。" in lines
+            and "老访客转化率 10% → 11%，流量占比 80% → 20%。" in lines
+            and "组内贡献 +1.00 个百分点，构成贡献 -4.80 个百分点，合计变化 -3.80 个百分点。" in lines
+            and "各组转化率均提高，但流量结构变化的影响更大，整体转化率反而下降。" in lines)
 
 
 def check(name: str, filename: str, question: str) -> bool:
@@ -34,14 +46,12 @@ def check(name: str, filename: str, question: str) -> bool:
     if proc.returncode != 0 or last["kind"] != "run.completed":
         print("停止原因", last["data"].get("reason"))
         return False
-    # 这里只检查关键数值和路径，完整解释与因果边界仍需人工审阅。
-    numbers = {float(v) for v in re.findall(r"[0-9]+(?:\.[0-9]+)?", answer.replace(",", ""))}
+    if not matches_report(name, answer):
+        return False
     if name == "单月查询":
         return ("calculate_conversion_rate" in tools
-                and set(tools) <= {"profile_dataset", "calculate_conversion_rate"}
-                and {4.6, 460, 10000} <= numbers)
-    return ({"group_by_analysis", "decompose_metrics"} <= set(tools)
-            and {8.4, 4.6, 3.8, 4.8} <= numbers)
+                and set(tools) <= {"profile_dataset", "calculate_conversion_rate"})
+    return {"group_by_analysis", "decompose_metrics"} <= set(tools)
 
 
 if __name__ == "__main__":
