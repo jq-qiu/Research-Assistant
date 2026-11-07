@@ -5,6 +5,7 @@ import asyncio
 import csv
 import json
 import sys
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from app.models.client import ModelClient
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.runtime.events import Event
+from app.runtime.trace import write_trace
 from app.tools.analysis import load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 
@@ -34,10 +36,13 @@ def display(event: Event) -> None:
         print(prefix, f"第 {event.turn} 轮，等待模型决策")
     elif event.kind == "model.usage":
         print(prefix, f"本轮 Token 输入 {data['prompt_tokens']}，输出 {data['completion_tokens']}")
+    elif event.kind in {"model.succeeded", "model.failed", "model.cancelled"}:
+        print(prefix, f"本轮模型请求耗时 {data['duration_ms']}ms")
     elif event.kind == "tool.failed" and data["code"] == "needs_input":
         print(prefix, data["name"], "需要补充信息")
     elif event.kind.startswith("tool."):
-        print(prefix, event.kind, data["name"], data.get("summary", ""))
+        cost = f"{data['duration_ms']}ms" if "duration_ms" in data else ""
+        print(prefix, event.kind, data["name"], cost, data.get("summary", ""))
     elif event.kind.startswith("run."):
         print(prefix, event.kind, data.get("reason", ""))
         usage = data["usage"]
@@ -61,6 +66,7 @@ async def main() -> int:
     parser.add_argument("--csv", type=Path, required=True, help="已授权的本地汇总表")
     parser.add_argument("--session", help="在本地保存或继续同名会话，要求 CSV 内容一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
+    parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
     parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
     parser.add_argument("--max-tokens", type=int, default=Budget.max_tokens, help="每轮模型输出上限")
@@ -72,9 +78,15 @@ async def main() -> int:
                         timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout)
         table = load_table(args.csv)
         session = Session(args.session, table.version, SESSION_DB) if args.session is not None else None
-        async with ModelClient() as model:
-            agent = Agent(model, data_registry(table), SYSTEM_PROMPT, budget, session=session)
-            result = await agent.run(args.question, on_event=json_line if args.jsonl else display)
+        with args.trace.open("x", encoding="utf-8") if args.trace else nullcontext() as trace:
+            def publish(event: Event) -> None:
+                if trace is not None:
+                    write_trace(event, trace)
+                (json_line if args.jsonl else display)(event)
+
+            async with ModelClient() as model:
+                agent = Agent(model, data_registry(table), SYSTEM_PROMPT, budget, session=session)
+                result = await agent.run(args.question, on_event=publish)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
     return {"completed": 0, "needs_input": 2, "stopped": 3, "failed": 1}[result.status]

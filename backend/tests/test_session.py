@@ -58,6 +58,29 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.path.exists())
         self.assertNotIn("session.loaded", [event["kind"] for event in events])
 
+    async def test_trace_is_correlated_but_excludes_conversation_and_arguments(self):
+        trace = self.path.parent.parent / "test.trace.jsonl"
+        call = calculate("2026-07")
+        call["tool_calls"][0]["id"] = "外部标识"
+        self.model.chat.side_effect = [call, {"content": "私有回答"}]
+        code, events = await self.cli_run("--session", "内部", "--trace", str(trace), "机密问题")
+        self.assertEqual(code, 0)
+        content = trace.read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in content.splitlines()]
+        self.assertEqual([(row["kind"], row["seq"], row["run_id"]) for row in lines],
+                         [(row["kind"], row["seq"], row["run_id"]) for row in events])
+        for private in ("机密问题", "内部", "私有回答", "外部标识", "2026-07", "4.6%"):
+            self.assertNotIn(private, content)
+        self.assertEqual(sum(row["kind"] == "model.succeeded" for row in lines), 2)
+        tool = next(row["data"] for row in lines if row["kind"] == "tool.succeeded")
+        self.assertGreater(tool["result_chars"], 0)
+        self.assertGreaterEqual(tool["duration_ms"], 0)
+        self.assertEqual(tool["tool_index"], 1)
+        self.assertIn("usage", lines[-1]["data"])
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            await self.cli_run("--trace", str(trace), "不会覆盖")
+        self.assertEqual(content, trace.read_text(encoding="utf-8"))
+
     async def test_followup_restores_only_completed_pairs_and_recomputes(self):
         self.model.chat.side_effect = [
             calculate("2026-07"), {"content": "4.6%", "reasoning_content": "内部推理"},

@@ -108,6 +108,8 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                                      max_parallel=2, tool_timeout=1)
         self.assertEqual([e.data["call_id"] for e in self.events if e.kind == "tool.succeeded"],
                          ["b", "a"])
+        self.assertEqual([e.data["tool_index"] for e in self.events if e.kind == "tool.succeeded"],
+                         [2, 1])
         self.assertEqual([e["call_id"] for e in result.evidence], ["a", "b"])
         replies = self.model.chat.await_args.args[0][-2:]
         self.assertEqual([r["tool_call_id"] for r in replies], ["a", "b"])
@@ -183,6 +185,21 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reason, "no_evidence")
         reply = self.model.chat.await_args.args[0][-1]
         self.assertEqual(json.loads(reply["content"])["error"], "timeout")
+        failure = next(e.data for e in self.events if e.kind == "tool.failed")
+        self.assertGreater(failure["duration_ms"], 0)
+        self.assertIn("queue_ms", failure)
+
+    async def test_queue_time_is_distinct_from_tool_execution(self):
+        async def read(args):
+            if args.value == 1:
+                await asyncio.sleep(0.025)
+            return Output("成功", {})
+
+        self.read.side_effect = read
+        await self.run_case(batch(call("a"), call("b", '{"value":2}')), FINAL, max_parallel=1)
+        first, second = [e.data for e in self.events if e.kind == "tool.succeeded"]
+        self.assertGreater(first["duration_ms"], 0)
+        self.assertGreater(second["queue_ms"], 0)
 
     async def test_model_timeout_and_transport_failure(self):
         async def wait(*args, **kwargs):
@@ -190,8 +207,10 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.model.chat.side_effect = wait
         agent = Agent(self.model, self.registry, "系统提示", Budget(timeout=0.02))
-        result = await agent.run("测试")
+        result = await agent.run("测试", on_event=self.events.append)
         self.assertEqual(result.reason, "deadline")
+        self.assertEqual(self.events[-2].kind, "model.cancelled")
+        self.assertGreater(self.events[-2].data["duration_ms"], 0)
         self.assertEqual(result.usage.missing_turns, 1)
         self.assertIsNone(result.usage.total_tokens)
         result = await self.run_case(ModelError("网络超时"))

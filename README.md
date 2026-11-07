@@ -28,6 +28,12 @@ uv run --locked python -X utf8 -m app --csv ../examples/missing_visits.csv "7 �
 
 `reported_turns` 和 `missing_turns` 分别表示有计数和缺失的请求数。缺失时只统计已知部分，全部缺失时数量为 `null`。截断响应若附有用量仍计入。当前只统计对话服务，未折算实际费用。
 
+## 查看执行耗时
+
+在 `backend` 下执行 `uv run --locked python -X utf8 -m app --trace july.trace.jsonl --csv ../examples/segments.csv "只查 7 月整体转化率"`。指定新文件名，已有文件不会被覆盖。可以同时使用 `--jsonl` 输出包含业务信息的完整公开事件。
+
+追踪文件每行是一条指标事件，省略问题、回答、参数、工具摘要、会话名和模型返回的调用 ID。按 `run_id`、`turn` 和本轮的 `tool_index` 定位调用。模型和已启动的工具在结束时记录 `duration_ms`，工具另记等待并发名额的 `queue_ms` 与成功结果的 `result_chars`。总耗时取最后一条事件的 `elapsed_ms`，并行操作耗时可能重叠。
+
 ## 会话追问
 
 在 `backend` 目录执行以下两条命令。指定同一个 `--session` 名称即可跨进程继续。省略这个选项时，程序独立运行，不读写会话库。

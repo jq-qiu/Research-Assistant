@@ -1,5 +1,7 @@
 """单一模型循环。模型决定动作，运行时控制权限、预算和消息配对。"""
 
+import asyncio
+from time import monotonic
 from typing import Protocol
 
 from app.models.usage import UsageSink
@@ -7,7 +9,7 @@ from app.tools.registry import ToolRegistry
 
 from .budget import Budget
 from .executor import execute_batch
-from .messages import parse_turn
+from .messages import Call, parse_turn
 from .policy import Policy
 from .state import RunResult, State
 
@@ -17,6 +19,24 @@ class ChatModel(Protocol):
                    max_tokens: int, on_usage: UsageSink) -> dict: ...
 
 
+async def request_turn(state: State, model: ChatModel, schemas: list[dict],
+                       budget: Budget) -> tuple[dict, list[Call]]:
+    state.emit("model.started", message_count=len(state.messages))
+    started = monotonic()
+    kind = "model.failed"
+    try:
+        message = await model.chat(list(state.messages), tools=schemas,
+                                   max_tokens=budget.max_tokens, on_usage=state.record_usage)
+        response = parse_turn(message)
+        kind = "model.succeeded"
+        return response
+    except asyncio.CancelledError:
+        kind = "model.cancelled"
+        raise
+    finally:
+        state.emit(kind, duration_ms=round((monotonic() - started) * 1000))
+
+
 async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
                    policy: Policy, budget: Budget) -> RunResult:
     schemas = policy.schemas(registry)
@@ -24,9 +44,7 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
     while state.turns < budget.max_turns:
         state.turns += 1
         state.emit("turn.started")
-        message = await model.chat(list(state.messages), tools=schemas,
-                                   max_tokens=budget.max_tokens, on_usage=state.record_usage)
-        assistant, calls = parse_turn(message)
+        assistant, calls = await request_turn(state, model, schemas, budget)
         if not calls:
             state.emit("turn.finished", batch_size=0)
             if not state.evidence:
