@@ -30,7 +30,7 @@ type Verifier = Callable[[dict, list[dict], set[str]], Review]
 type Schedule = Callable[[dict, list[dict], set[str]], list[dict]]
 
 type AskModel = Callable[[list[dict]], Awaitable[str]]
-type Planner = Callable[[str, list[dict], AskModel], Awaitable[dict]]
+type Planner = Callable[[str, list[dict], dict, AskModel], Awaitable[dict]]
 type Reviewer = Callable[[str, list[dict], dict, Review, AskModel], Awaitable[Review]]
 
 

@@ -124,6 +124,7 @@ class RunGraph:
             self.calls = CallHistory()
             self.state.evidence.clear()
             p.history = []
+            p.scope = {}
         p.supplement = supplement["text"]
         if p.supplement:
             # 旧问题是澄清上下文，不能再当作本次指令中的硬约束。
@@ -134,7 +135,7 @@ class RunGraph:
         self.state.messages = [{"role": "system", "content": self.prompt}, *p.history,
                                {"role": "user", "content": p.question}]
         p.status = p.reason = p.answer = p.feedback = p.rejected = ""
-        p.scope, p.steps, p.gaps, p.last_count, p.assistant = {}, [], [], 0, None
+        p.steps, p.gaps, p.last_count, p.assistant = [], [], 0, None
         return "plan"
 
     async def structured(self, stage: str, messages: list[dict]) -> str:
@@ -188,7 +189,8 @@ class RunGraph:
             return self.finish("stopped", "turn_limit", "已达到最大模型轮数。")
         if self.registry.planner:
             try:
-                p.scope = await self.registry.planner(p.question, p.history, lambda m: self.structured("planner", m))
+                p.scope = await self.registry.planner(p.question, p.history, p.scope,
+                                                      lambda m: self.structured("planner", m))
             except InvalidPlan:
                 return self.finish("failed", "invalid_plan", "任务范围格式错误，未执行工具。")
             except NeedsInput as exc:

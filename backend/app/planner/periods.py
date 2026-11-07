@@ -46,7 +46,7 @@ def _between(left: str, right: str, available: tuple[str, ...]) -> set[str]:
 
 
 def resolve_months(question: str, proposed: list[str] | str, available: tuple[str, ...],
-                   *, overall: bool) -> list[str]:
+                   *, overall: bool, prior: set[str], action: str) -> list[str]:
     text = "".join(question.split())
     included, excluded, interior = set(), set(), set()
     previous = None
@@ -75,6 +75,18 @@ def resolve_months(question: str, proposed: list[str] | str, available: tuple[st
         if len(chosen) != len(proposed) or chosen & excluded:
             raise NeedsInput("规划包含重复或已排除的月份，请确认查询范围。")
     required = (included | interior) - excluded
+    if action == "add":
+        if not prior or not prior < chosen:
+            raise NeedsInput("追加月份时须保留原目标并包含新月份，请确认完整范围。")
+        if required:
+            required.update(prior)
+    elif action == "remove":
+        removed = excluded or included
+        if not prior or not chosen < prior or (removed and chosen != prior - removed):
+            raise NeedsInput("移除月份后的范围与原目标不一致，请确认保留的月份。")
+        required = chosen
+    elif action == "keep" and chosen != prior:
+        raise NeedsInput("当前月份与原目标不一致，请确认是否需要修改月份。")
     if included <= chosen and overall:
         chosen.update(interior - excluded)
     if not chosen or not chosen <= set(available):

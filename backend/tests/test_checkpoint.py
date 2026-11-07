@@ -15,7 +15,7 @@ from app.runtime.checkpoint import open_checkpoint
 from app.tools.analysis import Dataset, load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 from tests.goals import goal
-from tests.test_semantic import DRAFT, RATE, decision
+from tests.test_semantic import DRAFT, RATE, decision, request
 
 
 APPROVE = decision("approve", 1)
@@ -63,6 +63,24 @@ class CheckpointTest(unittest.IsolatedAsyncioTestCase):
             material = json.loads(self.model.chat.await_args_list[index].args[0][-1]["content"])
             self.assertEqual(material["question"], "说错了，改查7月")
             self.assertIn("8月", str(material["history"]))
+
+    async def test_month_add_remove_and_replace_retain_only_matching_evidence(self):
+        for text, action, months in (
+            ("再加上6月", "add", ["2026-06", "2026-07"]),
+            ("改查6月", "replace", ["2026-06"]),
+            ("去掉6月", "remove", ["2026-07"]),
+        ):
+            with self.subTest(text=text):
+                removing = action == "remove"
+                start = ["2026-06", "2026-07"] if removing else ["2026-07"]
+                query = request("calculate_conversion_rate") if removing else RATE
+                paused = await self.agent(goal(months=start), query, DRAFT, decision("clarify")).run(
+                    "6、7月" if removing else "只看7月")
+                new_plan = {"content": json.dumps({"mode": "overall", "months": months, "month_action": action})}
+                additions = [] if removing else [request("calculate_conversion_rate", month="2026-06"), DRAFT]
+                run = await self.agent(new_plan, *additions, APPROVE).run(text, resume_id=paused.run_id)
+                self.assertEqual([line[:7] for line in run.answer.splitlines()], months)
+                self.assertEqual(run.calls, 1 if removing else 2)
 
     async def test_repeat_confirmation_reuses_evidence_and_appends_once(self):
         events = []

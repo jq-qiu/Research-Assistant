@@ -51,9 +51,9 @@ def data_registry(table: analysis.Dataset, *, semantic_review: bool = True) -> T
             missing = "、".join(table.missing)
             raise NeedsInput(f"缺少 {missing} 列，请补充完整的访问和转化记录后重新提交。")
 
-    async def plan(question: str, history: list[dict], ask: AskModel) -> dict:
+    async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
         check_fields()
-        scope = await plan_conversion(question, history, tuple(months), ask)
+        scope = await plan_conversion(question, history, tuple(months), ask, previous=previous)
         # 纯规则模式没有审查轮来扩展探索范围，使用两期分组和反转条件作为默认分析路径。
         if not semantic_review and scope["mode"] == "explore":
             scope["mode"] = "attribution"
