@@ -79,11 +79,13 @@ class ModelClient:
 
     async def chat(
         self, messages: list[dict], *, tools: list[dict] | None = None,
-        max_tokens: int | None = None, on_usage: UsageSink | None = None,
+        max_tokens: int | None = None, on_usage: UsageSink | None = None, json_output: bool = False,
     ) -> dict:
         body = {"model": self._get("LLM_MODEL"), "messages": messages, "stream": False}
         if tools:
             body["tools"] = tools
+        if json_output:
+            body["response_format"] = {"type": "json_object"}
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
         payload = await self._post("chat/completions", body)

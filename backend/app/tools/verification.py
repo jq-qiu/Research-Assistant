@@ -80,7 +80,8 @@ def verify_conversion(question: str, evidence: list[dict]) -> Review:
         elif item["name"] == "decompose_metrics":
             changes[data["baseline_month"], data["comparison_month"]] = data
 
-    if grouped or (not rates and (groups or changes)):
+    # 语义审查可能要求补查分组，即便原问题没有命中归因关键词。
+    if grouped or groups or (not rates and changes):
         if not groups:
             return Review("missing_groups", feedback="缺少指定月份的分组对比，请用 group_by_analysis 核对两期数据。")
         pair = next(reversed(groups))
@@ -89,9 +90,11 @@ def verify_conversion(question: str, evidence: list[dict]) -> Review:
         if (split or (attribution and period_data["reversal"])) and not decomposition:
             return Review("missing_decomposition", feedback=(
                 f"请用 decompose_metrics 分解 {pair[0]} 至 {pair[1]} 的组内和流量构成贡献。"))
-        return Review("comparison", answer=_comparison(period_data["periods"], decomposition))
+        facts = (period_data, decomposition) if decomposition else (period_data,)
+        return Review("comparison", answer=_comparison(period_data["periods"], decomposition), facts=facts)
 
     if not rates or not _covers(rates, requested):
         return Review("missing_month", feedback="请用 calculate_conversion_rate 查询问题指定的月份。")
     selected = [m for m in sorted(rates) if not requested or any(m.endswith(t) for t in requested)]
-    return Review("overall", answer="\n".join(_overall(m, rates[m]) for m in selected))
+    return Review("overall", answer="\n".join(_overall(m, rates[m]) for m in selected),
+                  facts=({m: rates[m] for m in selected},))

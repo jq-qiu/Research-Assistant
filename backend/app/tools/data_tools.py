@@ -8,6 +8,7 @@ from pydantic import Field
 from . import analysis
 from .base import Arguments, NeedsInput, Output, Tool, ToolError
 from .registry import ToolRegistry
+from .semantic import review_conversion
 from .verification import verify_conversion
 
 
@@ -38,7 +39,7 @@ def _summarize(entry: dict) -> dict:
             "rate_pct": round(float(analysis.rate(entry) * 100), 6)}
 
 
-def data_registry(table: analysis.Dataset) -> ToolRegistry:
+def data_registry(table: analysis.Dataset, *, semantic_review: bool = True) -> ToolRegistry:
     months = sorted({m for m, *_ in table.rows})
 
     def check_fields() -> None:
@@ -110,4 +111,5 @@ def data_registry(table: analysis.Dataset) -> ToolRegistry:
         Tool("group_by_analysis", "按访客类型对比两个月，检查分组与整体方向是否相反", CompareArgs, groups),
         Tool("decompose_metrics", "固定基准月访客结构，分解组内变化和构成变化的贡献", CompareArgs, decompose),
         verifier=verify_conversion,
+        reviewer=review_conversion if semantic_review else None,
     )

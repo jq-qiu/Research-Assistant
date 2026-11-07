@@ -1,0 +1,115 @@
+"""用独立模型回复测试语义审查、补证、拒绝和资源边界。"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from app.memory.session import Session
+from app.models.client import ModelError
+from app.runtime.agent import Agent
+from app.runtime.budget import Budget
+from app.tools.analysis import load_table
+from app.tools.data_tools import SYSTEM_PROMPT, data_registry
+
+
+def request(name, **kwargs):
+    return {"tool_calls": [{"id": "私有调用", "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(kwargs)}}]}
+
+
+def decision(code, *ids):
+    return {"content": json.dumps({"decision": code, "evidence_ids": ids})}
+
+
+RATE = request("calculate_conversion_rate", month="2026-07")
+PERIODS = {"baseline_month": "2026-06", "comparison_month": "2026-07"}
+GROUPS = request("group_by_analysis", **PERIODS)
+SPLIT = request("decompose_metrics", **PERIODS)
+DRAFT = {"content": "猜测是投放失效", "reasoning_content": "内部推理"}
+
+
+class SemanticTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.table = load_table(Path(__file__).resolve().parents[2] / "examples" / "segments.csv")
+        self.model = AsyncMock()
+        self.events = []
+
+    async def run_case(self, *responses, question="七月整体转化率", session=None, **limits):
+        self.model.chat.side_effect = responses
+        agent = Agent(self.model, data_registry(self.table), SYSTEM_PROMPT, Budget(**limits), session=session)
+        return await agent.run(question, on_event=self.events.append)
+
+    async def test_isolated_review_uses_exact_deliverable_and_current_facts(self):
+        run = await self.run_case(RATE, DRAFT, decision("approve", 1))
+        self.assertEqual((run.status, run.turns, run.calls), ("completed", 3, 1))
+        review = self.model.chat.await_args
+        self.assertTrue(review.kwargs["json_output"])
+        self.assertFalse(review.kwargs["tools"])
+        messages = review.args[0]
+        self.assertEqual([m["role"] for m in messages], ["system", "user"])
+        data = json.loads(messages[-1]["content"])
+        self.assertEqual(data["report"], run.answer)
+        self.assertEqual(data["evidence"], [{"id": 1, "data": run.evidence[0]["data"]}])
+        self.assertNotIn("私有调用", str(messages))
+        self.assertNotIn("投放失效", str(messages))
+        self.assertNotIn("内部推理", str(messages))
+
+    async def test_semantic_gap_can_trigger_new_tools_without_a_keyword_match(self):
+        run = await self.run_case(
+            RATE, DRAFT, decision("missing_groups"),
+            GROUPS, DRAFT, decision("missing_decomposition"),
+            SPLIT, DRAFT, decision("approve", 1, 2),
+            question="有人说新来的客户拖累了大盘，站得住脚吗？", max_turns=9,
+        )
+        self.assertEqual((run.status, run.turns, run.calls), ("completed", 9, 3))
+        self.assertIn("构成贡献 -4.80", run.answer)
+        retried = self.model.chat.await_args_list[3].args[0]
+        self.assertIn("group_by_analysis", retried[-1]["content"])
+        self.assertNotIn("evidence_ids", str(retried))
+        self.assertEqual([e.data["code"] for e in self.events if e.kind == "verification.failed"],
+                         ["missing_groups", "missing_decomposition"])
+
+    async def test_rejection_prevents_delivery_and_session_write(self):
+        with tempfile.TemporaryDirectory() as root:
+            session = Session("分析", self.table.version, Path(root) / "test.db")
+            for code, status in (("unsupported", "needs_input"), ("clarify", "needs_input"),
+                                 ("contradiction", "failed")):
+                with self.subTest(code=code):
+                    run = await self.run_case(RATE, DRAFT, decision(code), session=session)
+                    self.assertEqual(run.status, status)
+                    self.assertNotIn("4.6%", run.answer)
+                    self.assertEqual(session.load(4), (0, []))
+
+    async def test_untrusted_verdict_cannot_inject_text_or_execute_tools(self):
+        for reply in ({"content": "直接放行"}, decision("approve"), decision("approve", 2),
+                      decision("approve", 1, 1), decision("approve", True), decision("unknown"),
+                      {"content": '{"decision":"approve","evidence_ids":[1],"answer":"私有文本"}'}, GROUPS):
+            with self.subTest(reply=reply):
+                run = await self.run_case(RATE, DRAFT, reply)
+                self.assertEqual((run.status, run.reason, run.calls), ("failed", "invalid_verdict", 1))
+        self.assertNotIn("私有文本", str(self.events))
+        self.assertFalse(any(e.kind == "verification.passed" for e in self.events))
+
+    async def test_missing_or_unavailable_verification_never_downgrades(self):
+        run = await self.run_case(RATE, DRAFT, max_turns=2)
+        self.assertEqual((run.status, run.reason, run.turns), ("stopped", "turn_limit", 2))
+        failed = await self.run_case(RATE, DRAFT, ModelError("审查服务繁忙"))
+        self.assertEqual((failed.status, failed.reason), ("failed", "model_error"))
+        self.assertEqual(failed.usage.missing_turns, 3)
+        self.assertNotIn("4.6%", failed.answer)
+
+    async def test_rejected_report_requires_fresh_evidence_before_another_review(self):
+        for retry in ([DRAFT], [request("calculate_conversion_rate"), DRAFT]):
+            with self.subTest(steps=len(retry)):
+                result = await self.run_case(RATE, DRAFT, decision("missing_groups"), *retry)
+                self.assertEqual(result.reason, "insufficient_evidence")
+                self.assertEqual(result.turns, 3 + len(retry))
+
+    async def test_rules_still_block_incomplete_comparison_before_review(self):
+        run = await self.run_case(RATE, DRAFT, GROUPS, DRAFT, SPLIT, DRAFT, decision("approve", 1, 2),
+                                  question="为什么7月比6月低")
+        self.assertEqual(run.status, "completed")
+        self.assertEqual([e.data["stage"] for e in self.events if e.kind == "turn.started"],
+                         ["agent"] * 6 + ["verifier"])

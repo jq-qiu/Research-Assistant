@@ -28,7 +28,8 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
         self.model = AsyncMock()
 
     def agent(self, table=None):
-        return Agent(self.model, data_registry(table or self.table), SYSTEM_PROMPT)
+        # 本组专测不依赖评审模型的数值规则，混合审查另做独立测试。
+        return Agent(self.model, data_registry(table or self.table, semantic_review=False), SYSTEM_PROMPT)
 
     async def test_direct_query_touches_only_needed_tool(self):
         self.model.chat.side_effect = [

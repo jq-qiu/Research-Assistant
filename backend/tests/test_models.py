@@ -64,7 +64,7 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
         events = []
         table = Dataset("样本", (("2026-07", "访客", 5, 1),), ())
         async with self.client(respond) as client:
-            agent = Agent(client, data_registry(table), "系统")
+            agent = Agent(client, data_registry(table, semantic_review=False), "系统")
             full = await agent.run("完整", on_event=events.append)
             partial = await agent.run("缺一轮")
         self.assertEqual(full.status, "completed")
@@ -81,6 +81,32 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
             run = await Agent(client, data_registry(Dataset("样本", (), ())), "系统").run("分析")
         self.assertEqual(run.reason, "model_error")
         self.assertEqual(run.usage, RunUsage(1, 0, 10, 4, 14))
+
+    async def test_review_usage_counted_once_and_separated_by_stage(self):
+        def respond(request):
+            body = json.loads(request.content)
+            if "response_format" in body:
+                self.assertEqual(body["response_format"], {"type": "json_object"})
+                self.assertNotIn("tools", body)
+                message = {"content": '{"decision":"approve","evidence_ids":[1]}'}
+                usage = {"prompt_tokens": 100, "completion_tokens": 12, "total_tokens": 112}
+            else:
+                self.assertIn("tools", body)
+                message = {"content": "完成"} if body["messages"][-1]["role"] == "tool" else {
+                    "tool_calls": [{"id": "q", "type": "function",
+                                    "function": {"name": "calculate_conversion_rate", "arguments": "{}"}}]}
+                usage = {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50,
+                         "prompt_cache_hit_tokens": 15, "prompt_cache_miss_tokens": 25}
+            return httpx.Response(200, json={"usage": usage, "choices": [{"message": message}]})
+
+        events = []
+        table = Dataset("样本", (("2026-07", "访客", 5, 1),), ())
+        async with self.client(respond) as client:
+            run = await Agent(client, data_registry(table), "系统").run("七月", on_event=events.append)
+        self.assertEqual(run.status, "completed")
+        self.assertEqual(run.usage, RunUsage(3, 0, 180, 32, 212))
+        self.assertEqual([(e.data["stage"], e.data["total_tokens"]) for e in events if e.kind == "model.usage"],
+                         [("agent", 50), ("agent", 50), ("verifier", 112)])
 
     async def test_separate_keys_tools_and_token_rotation(self):
         def respond(request):

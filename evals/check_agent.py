@@ -37,16 +37,18 @@ def check(name: str, filename: str, question: str) -> bool:
         print(f"{name} 没有收到运行事件，退出码 {proc.returncode}")
         return False
     tools = [e["data"]["name"] for e in events if e["kind"] == "tool.succeeded"]
+    reviews = [e for e in events if e["kind"] == "model.succeeded" and e["data"].get("stage") == "verifier"]
     last = events[-1]
     answer = last["data"].get("answer", "")
-    print(f"{name}  {last['kind']}  {last['elapsed_ms']}ms  完成顺序  {' → '.join(tools) or '无成功调用'}")
+    print(f"{name}  {last['kind']}  {last['elapsed_ms']}ms  模型审查 {len(reviews)} 次  "
+          f"完成顺序  {' → '.join(tools) or '无成功调用'}")
     if name == "缺少分母":
         return (proc.returncode == 2 and last["kind"] == "run.needs_input"
-                and "visits" in answer and not tools and "%" not in answer)
+                and "visits" in answer and not tools and not reviews and "%" not in answer)
     if proc.returncode != 0 or last["kind"] != "run.completed":
         print("停止原因", last["data"].get("reason"))
         return False
-    if not matches_report(name, answer):
+    if not reviews or reviews[-1]["turn"] != last["turn"] or not matches_report(name, answer):
         return False
     if name == "单月查询":
         return ("calculate_conversion_rate" in tools

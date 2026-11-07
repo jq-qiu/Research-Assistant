@@ -1,9 +1,13 @@
 """工具名与实际实现之间的映射。"""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .base import Tool
+
+
+class InvalidVerdict(Exception):
+    """审查协议出错，不把模型原文放进事件、会话或最终答案。"""
 
 
 @dataclass(frozen=True)
@@ -13,15 +17,20 @@ class Review:
     code: str
     answer: str = ""
     feedback: str = ""
+    facts: tuple[dict, ...] = ()
+    clarification: str = ""
 
 
 type Verifier = Callable[[str, list[dict]], Review]
+type AskReviewer = Callable[[list[dict]], Awaitable[str]]
+type Reviewer = Callable[[str, list[dict], Review, AskReviewer], Awaitable[Review]]
 
 
 class ToolRegistry:
-    def __init__(self, *tools: Tool, verifier: Verifier | None = None):
+    def __init__(self, *tools: Tool, verifier: Verifier | None = None, reviewer: Reviewer | None = None):
         self._tools: dict[str, Tool] = {}
         self.verifier = verifier
+        self.reviewer = reviewer
         for tool in tools:
             self.register(tool)
 

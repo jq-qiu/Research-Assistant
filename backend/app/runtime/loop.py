@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Protocol
 
 from app.models.usage import UsageSink
-from app.tools.registry import ToolRegistry
+from app.tools.registry import InvalidVerdict, ToolRegistry
 
 from .budget import Budget
 from .executor import execute_batch
@@ -16,56 +16,92 @@ from .state import RunResult, State
 
 class ChatModel(Protocol):
     async def chat(self, messages: list[dict], *, tools: list[dict],
-                   max_tokens: int, on_usage: UsageSink) -> dict: ...
+                   max_tokens: int, on_usage: UsageSink, json_output: bool) -> dict: ...
 
 
 async def request_turn(state: State, model: ChatModel, schemas: list[dict],
-                       budget: Budget) -> tuple[dict, list[Call]]:
-    state.emit("model.started", message_count=len(state.messages))
+                       budget: Budget, *, review_messages: list[dict] | None = None) -> tuple[dict, list[Call]]:
+    reviewing = review_messages is not None
+    stage = "verifier" if reviewing else "agent"
+    messages = review_messages if reviewing else list(state.messages)
+    state.turns += 1
+    state.emit("turn.started", stage=stage)
+    state.emit("model.started", stage=stage, message_count=len(messages))
     started = monotonic()
     kind = "model.failed"
     try:
-        message = await model.chat(list(state.messages), tools=schemas,
-                                   max_tokens=budget.max_tokens, on_usage=state.record_usage)
+        message = await model.chat(messages, tools=schemas, max_tokens=budget.max_tokens,
+                                   json_output=reviewing, on_usage=lambda u: state.record_usage(u, stage))
         response = parse_turn(message)
+        if reviewing and response[1]:
+            raise InvalidVerdict
         kind = "model.succeeded"
         return response
     except asyncio.CancelledError:
         kind = "model.cancelled"
         raise
     finally:
-        state.emit(kind, duration_ms=round((monotonic() - started) * 1000))
+        state.emit(kind, stage=stage, duration_ms=round((monotonic() - started) * 1000))
 
 
 async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
                    policy: Policy, budget: Budget) -> RunResult:
     schemas = policy.schemas(registry)
     question = state.messages[-1]["content"]
+    history = state.messages[1:-1]
+
+    async def ask_reviewer(messages: list[dict]) -> str:
+        # 单独构建审查上下文，既不暴露工具，也不把审查回复写回执行历史。
+        response, _ = await request_turn(state, model, [], budget, review_messages=messages)
+        state.emit("turn.finished", stage="verifier", batch_size=0)
+        return response["content"]
+
     previous = None
-    last_gap = None
+    last_feedback = ""
+    last_evidence_count = 0
+    rejected_report = ""
     while state.turns < budget.max_turns:
-        state.turns += 1
-        state.emit("turn.started")
         assistant, calls = await request_turn(state, model, schemas, budget)
         if not calls:
-            state.emit("turn.finished", batch_size=0)
+            state.emit("turn.finished", stage="agent", batch_size=0)
             if not state.evidence:
                 return state.result("failed", "no_evidence", "没有成功的计算结果，无法确认回答。")
-            if registry.verifier:
-                review = registry.verifier(question, state.evidence)
+            if not registry.verifier:
+                return state.result("completed", "answered", assistant["content"])
+
+            # 同一份被退回的报告不得通过反复请求审查碰运气。
+            if last_feedback and len(state.evidence) == last_evidence_count:
+                return state.result("failed", "insufficient_evidence", last_feedback)
+            review = registry.verifier(question, state.evidence)
+            if review.answer and registry.reviewer:
+                if review.answer == rejected_report:
+                    return state.result("failed", "insufficient_evidence", last_feedback)
+                if state.turns >= budget.max_turns:
+                    return state.result("stopped", "turn_limit", "轮次不足，未完成模型审查。")
+                candidate = review
+                try:
+                    review = await registry.reviewer(question, history, candidate, ask_reviewer)
+                except InvalidVerdict:
+                    state.emit("verification.failed", code="invalid_verdict")
+                    return state.result("failed", "invalid_verdict", "审查结果或证据编号无效，未交付报告。")
                 if review.feedback:
-                    state.emit("verification.failed", code=review.code)
-                    gap = (review.code, len(state.evidence))
-                    if gap == last_gap or state.turns == budget.max_turns or state.calls == budget.max_calls:
-                        return state.result("failed", "insufficient_evidence", review.feedback)
-                    last_gap = gap
-                    state.messages.extend([assistant, {
-                        "role": "user", "content": "本次任务证据不足，请补查后再结束。" + review.feedback,
-                    }])
-                    continue
+                    rejected_report = candidate.answer
+            if review.answer:
                 state.emit("verification.passed", code=review.code)
                 return state.result("completed", "answered", review.answer)
-            return state.result("completed", "answered", assistant["content"])
+
+            state.emit("verification.failed", code=review.code)
+            if review.clarification:
+                return state.result("needs_input", review.code, review.clarification)
+            if not review.feedback:
+                return state.result("failed", "verification_rejected", "候选报告与现有证据不一致，未交付。")
+            if state.turns == budget.max_turns or state.calls == budget.max_calls:
+                return state.result("failed", "insufficient_evidence", review.feedback)
+            last_feedback, last_evidence_count = review.feedback, len(state.evidence)
+            state.messages.extend([assistant, {
+                "role": "user", "content": "本次任务证据不足，请补查后再结束。" + review.feedback,
+            }])
+            continue
 
         # 超额批次整体拒绝，避免先执行一部分才发现没有剩余预算。
         if state.calls + len(calls) > budget.max_calls:
@@ -81,7 +117,7 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
             state.messages.append(call.reply(receipt.content))
             if receipt.evidence is not None:
                 state.evidence.append(receipt.evidence)
-        state.emit("turn.finished", batch_size=len(calls))
+        state.emit("turn.finished", stage="agent", batch_size=len(calls))
         for receipt in receipts:
             if receipt.question is not None:
                 return state.result("needs_input", "clarification", receipt.question)

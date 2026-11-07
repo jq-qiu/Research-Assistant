@@ -20,6 +20,7 @@ from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 
 
 CSV = Path(__file__).resolve().parents[2] / "examples" / "segments.csv"
+APPROVAL = {"content": '{"decision":"approve","evidence_ids":[1]}'}
 
 
 def calculate(month: str) -> dict:
@@ -53,8 +54,9 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_cli_does_not_persist_without_session(self):
         self.model.chat.side_effect = [calculate("2026-07"), {"content": "4.6%"}]
-        code, events = await self.cli_run("七月")
+        code, events = await self.cli_run("--verification", "rules", "七月")
         self.assertEqual(code, 0)
+        self.assertEqual(self.model.chat.await_count, 2)
         self.assertFalse(self.path.exists())
         self.assertNotIn("session.loaded", [event["kind"] for event in events])
 
@@ -62,7 +64,7 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         trace = self.path.parent.parent / "test.trace.jsonl"
         call = calculate("2026-07")
         call["tool_calls"][0]["id"] = "外部标识"
-        self.model.chat.side_effect = [call, {"content": "私有回答"}]
+        self.model.chat.side_effect = [call, {"content": "私有回答"}, APPROVAL]
         code, events = await self.cli_run("--session", "内部", "--trace", str(trace), "机密问题")
         self.assertEqual(code, 0)
         content = trace.read_text(encoding="utf-8")
@@ -71,7 +73,9 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
                          [(row["kind"], row["seq"], row["run_id"]) for row in events])
         for private in ("机密问题", "内部", "私有回答", "外部标识", "2026-07", "4.6%"):
             self.assertNotIn(private, content)
-        self.assertEqual(sum(row["kind"] == "model.succeeded" for row in lines), 2)
+        self.assertEqual([row["data"]["stage"] for row in lines if row["kind"] == "model.succeeded"],
+                         ["agent", "agent", "verifier"])
+        self.assertNotIn("evidence_ids", content)
         tool = next(row["data"] for row in lines if row["kind"] == "tool.succeeded")
         self.assertGreater(tool["result_chars"], 0)
         self.assertGreaterEqual(tool["duration_ms"], 0)
@@ -83,19 +87,23 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_followup_restores_only_completed_pairs_and_recomputes(self):
         self.model.chat.side_effect = [
-            calculate("2026-07"), {"content": "4.6%", "reasoning_content": "内部推理"},
-            calculate("2026-06"), {"content": "8.4%"},
+            calculate("2026-07"), {"content": "4.6%", "reasoning_content": "内部推理"}, APPROVAL,
+            calculate("2026-06"), {"content": "8.4%"}, APPROVAL,
         ]
         first, events = await self.cli_run("--session", "转化率", "七月")
         second, resumed = await self.cli_run("--session", "转化率", "上个月呢")
         self.assertEqual((first, second), (0, 0))
         self.assertNotEqual(events[0]["run_id"], resumed[0]["run_id"])
         self.assertEqual(resumed[1]["data"], {"session": "转化率", "revision": 1, "history_pairs": 1})
-        self.assertEqual(self.model.chat.await_args_list[2].args[0][1:], [
+        self.assertEqual(self.model.chat.await_args_list[3].args[0][1:], [
             {"role": "user", "content": "七月"},
             {"role": "assistant", "content": "2026-07 整体转化率 4.6%（460 / 10000）"},
             {"role": "user", "content": "上个月呢"},
         ])
+        material = json.loads(self.model.chat.await_args_list[5].args[0][1]["content"])
+        self.assertEqual(material["history"], self.model.chat.await_args_list[3].args[0][1:-1])
+        self.assertEqual(material["question"], "上个月呢")
+        self.assertNotIn("2026-07", str(material["evidence"]))
         self.assertEqual(resumed[-1]["data"]["calls"], 1)
         self.assertEqual(self.session.load(1), (2, [("上个月呢", "2026-06 整体转化率 8.4%（840 / 10000）")]))
         other = Session("另一会话", self.table.version, self.path)
@@ -124,6 +132,8 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_writer_never_announces_completion(self):
         async def decide(messages, **options):
+            if options["json_output"]:
+                return APPROVAL
             if messages[-1]["role"] == "user":
                 self.session.append(0, "other", "抢先提交", "已完成")
                 return calculate("2026-06")

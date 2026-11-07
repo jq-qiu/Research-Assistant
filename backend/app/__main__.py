@@ -33,13 +33,14 @@ def display(event: Event) -> None:
         else:
             print(prefix, "新会话", data["session"])
     elif event.kind == "turn.started":
-        print(prefix, f"第 {event.turn} 轮，等待模型决策")
+        action = "模型审查报告" if data["stage"] == "verifier" else "等待模型决策"
+        print(prefix, f"第 {event.turn} 轮，{action}")
     elif event.kind == "model.usage":
         print(prefix, f"本轮 Token 输入 {data['prompt_tokens']}，输出 {data['completion_tokens']}")
     elif event.kind in {"model.succeeded", "model.failed", "model.cancelled"}:
         print(prefix, f"本轮模型请求耗时 {data['duration_ms']}ms")
     elif event.kind == "verification.failed":
-        print(prefix, "分析证据不足", data["code"])
+        print(prefix, "核验未通过", data["code"])
     elif event.kind == "verification.passed":
         print(prefix, "分析证据已核对")
     elif event.kind == "tool.failed" and data["code"] == "needs_input":
@@ -71,6 +72,8 @@ async def main() -> int:
     parser.add_argument("--session", help="在本地保存或继续同名会话，要求 CSV 内容一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
     parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
+    parser.add_argument("--verification", choices=("hybrid", "rules"), default="hybrid",
+                        help="默认先核对工具数据，再独立调用模型审查报告。rules 仅做规则核验")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
     parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
     parser.add_argument("--max-tokens", type=int, default=Budget.max_tokens, help="每轮模型输出上限")
@@ -89,7 +92,8 @@ async def main() -> int:
                 (json_line if args.jsonl else display)(event)
 
             async with ModelClient() as model:
-                agent = Agent(model, data_registry(table), SYSTEM_PROMPT, budget, session=session)
+                registry = data_registry(table, semantic_review=args.verification == "hybrid")
+                agent = Agent(model, registry, SYSTEM_PROMPT, budget, session=session)
                 result = await agent.run(args.question, on_event=publish)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))

@@ -33,9 +33,9 @@ class State:
     evidence: list[dict] = field(default_factory=list)
     token_records: list[TokenUsage] = field(default_factory=list)
 
-    def record_usage(self, usage: TokenUsage) -> None:
+    def record_usage(self, usage: TokenUsage, stage: str) -> None:
         self.token_records.append(usage)
-        self.emit("model.usage", **asdict(usage))
+        self.emit("model.usage", stage=stage, **asdict(usage))
 
     @property
     def usage(self) -> RunUsage:

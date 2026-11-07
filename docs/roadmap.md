@@ -26,7 +26,7 @@
 
 - **已完成** [命名会话](../backend/app/memory/session.py)按 CSV 指纹隔离，[上下文选择](../backend/app/context/history.py)按字符和问答组数限制历史。每次追问新建运行，历史仅用于理解指代，当前结论必须有本次计算证据。见[运行示例](../README.md#会话追问)和[回归测试](../backend/tests/test_session.py)。
 - **已完成** [模型用量](../backend/app/models/usage.py)按运行隔离并标明缺失轮次。[执行追踪](../backend/app/runtime/trace.py)记录模型耗时、工具等待时间和结果长度。
-- **已完成** [转化率核验](../backend/app/tools/verification.py)检查指定月份和归因证据。在原预算内反馈缺口，用结构化字段生成报告并核对贡献方向。对照[在线验收](../evals/check_agent.py)与[离线反例](../backend/tests/test_data_agent.py)。
+- **已完成** [转化率核验](../backend/app/tools/verification.py)检查指定月份和归因证据，用结构化字段生成报告。[语义审查](../backend/app/tools/semantic.py)独立调用同一模型，核对原问题、候选报告和证据，必要时在原预算内补查。对照[在线验收](../evals/check_agent.py)、[规则反例](../backend/tests/test_data_agent.py)和[模型审查测试](../backend/tests/test_semantic.py)。
 
 ## 第三阶段 · 计划修订与断点恢复
 
