@@ -4,7 +4,7 @@
 
 **当前进度** 已支持命令行提问、原生异步 Agent 循环、四个只读分析工具、实时运行事件和调用预算。第二阶段已实现[会话追问](#会话追问)、[用量统计](#查看模型用量)、[执行追踪](#查看执行耗时)和[转化率报告核验](#转化率报告核验)。中途停止的任务还不能从断点继续，研究工具和前端也在后续计划中。
 
-[运行时设计与面试问题](docs/runtime-v1.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
+[运行时设计与面试问题](docs/runtime-v1.md) · [第二阶段源码审查](docs/runtime-audit.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
 
 ## 运行第一阶段
 

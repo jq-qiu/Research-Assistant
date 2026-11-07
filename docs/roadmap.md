@@ -28,6 +28,8 @@
 - **已完成** [模型用量](../backend/app/models/usage.py)按运行隔离并标明缺失轮次。[执行追踪](../backend/app/runtime/trace.py)记录模型耗时、工具等待时间和结果长度。
 - **已完成** [转化率核验](../backend/app/tools/verification.py)检查指定月份和归因证据，用结构化字段生成报告。[语义审查](../backend/app/tools/semantic.py)独立调用同一模型，核对原问题、候选报告和证据，必要时在原预算内补查。对照[在线验收](../evals/check_agent.py)、[规则反例](../backend/tests/test_data_agent.py)和[模型审查测试](../backend/tests/test_semantic.py)。
 
+进入第三阶段前，先按[第二阶段源码审查](runtime-audit.md)核对任务范围、判分、审查预算和会话提交。可用[离线脚本](../evals/audit_runtime.py)重放反例，无需调用模型服务。
+
 ## 第三阶段 · 计划修订与断点恢复
 
 在一张 LangGraph 主图内复用现有工具注册、权限和执行模块。把模型决策与工具执行拆成可恢复节点，不在节点中嵌入第二套循环。增加计划版本、步骤依赖、数据指纹和执行回执。用 SQLite 保存检查点后验证以下场景。
