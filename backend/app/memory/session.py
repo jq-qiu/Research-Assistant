@@ -55,8 +55,17 @@ class Session:
 
     def append(self, revision: int, run_id: str, question: str, answer: str) -> None:
         # 用读历史时的版本号竞争下一条记录，模型请求期间不占用数据库锁。
+        values = (self.name, revision + 1, self.version, run_id, question, answer)
         with self._connect() as db:
-            db.execute("""
+            inserted = db.execute("""
                 INSERT INTO exchanges (session, revision, dataset_version, run_id, question, answer)
                 VALUES (?, ?, ?, ?, ?, ?)
-            """, (self.name, revision + 1, self.version, run_id, question, answer))
+                ON CONFLICT(run_id) DO NOTHING
+            """, values)
+            if inserted.rowcount == 0:
+                previous = db.execute("""
+                    SELECT session, revision, dataset_version, run_id, question, answer
+                    FROM exchanges WHERE run_id = ?
+                """, (run_id,)).fetchone()
+                if previous != values:
+                    raise SessionError("同一次运行已提交不同的问答或版本，拒绝重复写入。")

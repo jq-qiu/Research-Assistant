@@ -1,5 +1,6 @@
 """分离进程间保留的问答和每次运行重新产生的分析证据。"""
 
+import asyncio
 import io
 import json
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import AsyncMock, patch
 
 from app import __main__ as cli
@@ -145,6 +146,63 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.kind for e in events if e.kind.startswith("run.")], ["run.started", "run.failed"])
         self.assertEqual(events[-1].data["reason"], "session_error")
         self.assertEqual(self.session.load(4), (1, [("抢先提交", "已完成")]))
+
+    async def test_cancel_before_commit_never_writes(self):
+        self.model.chat.side_effect = [goal(), calculate("2026-07"), {"content": "完成"}, APPROVAL]
+        events = []
+
+        def publish(event):
+            events.append(event.kind)
+            if event.kind == "verification.passed":
+                asyncio.current_task().cancel()
+
+        task = asyncio.create_task(self.agent().run("七月", on_event=publish))
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(events[-1], "run.cancelled")
+        self.assertEqual(self.session.load(1), (0, []))
+
+    async def test_cancel_during_commit_waits_for_truthful_terminal_event(self):
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                started, release = Event(), Event()
+                events = []
+                self.model.chat.side_effect = [goal(), calculate("2026-07"), {"content": "完成"}, APPROVAL]
+                original = Session.append
+                session = Session(str(conflict), self.table.version, self.path)
+
+                def write(target, *args):
+                    started.set()
+                    if not release.wait(10):
+                        raise RuntimeError("未放行")
+                    if conflict:
+                        original(target, 0, "other", "另一问", "另一答")
+                    original(target, *args)
+
+                agent = Agent(self.model, data_registry(self.table), SYSTEM_PROMPT, session=session)
+                with patch.object(Session, "append", write):
+                    task = asyncio.create_task(agent.run("七月", on_event=events.append))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(started.wait, 5))
+                        for _ in range(2):
+                            task.cancel()
+                            await asyncio.sleep(0)
+                        self.assertFalse(task.done())
+                        self.assertFalse(any(e.kind == "run.cancelled" for e in events))
+                    finally:
+                        release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                self.assertEqual(events[-1].kind, "run.failed" if conflict else "run.completed")
+                expected = ("另一问", "另一答") if conflict else ("七月", events[-1].data["answer"])
+                self.assertEqual(session.load(1), (1, [expected]))
+
+    def test_same_run_and_same_content_is_idempotent(self):
+        self.session.append(0, "one", "问", "答")
+        self.session.append(0, "one", "问", "答")
+        with self.assertRaises(SessionError):
+            self.session.append(0, "one", "问", "不同答")
+        self.assertEqual(self.session.load(1), (1, [("问", "答")]))
 
     def test_recent_history_is_contiguous_and_chronological(self):
         pairs = [("三", "丙"), ("二", "乙"), ("一", "甲")]

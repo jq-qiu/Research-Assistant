@@ -31,6 +31,7 @@ class Agent:
             raise ValueError("请输入分析问题")
         state = State([{"role": "system", "content": self.system_prompt}], on_event or (lambda _: None))
         state.emit("run.started")
+        cancelled_during_commit = False
         try:
             async with asyncio.timeout(self.budget.timeout):
                 if self.session:
@@ -42,7 +43,19 @@ class Agent:
                 state.messages.append({"role": "user", "content": question})
                 result = await run_loop(state, self.model, self.registry, self.policy, self.budget)
             if self.session and result.status == "completed":
-                await asyncio.to_thread(self.session.append, revision, state.run_id, question, result.answer)
+                # 提交前响应取消。一旦移交写线程，等待真实写入结果，再通知调用方取消。
+                await asyncio.sleep(0)
+                write = asyncio.create_task(asyncio.to_thread(
+                    self.session.append, revision, state.run_id, question, result.answer,
+                ))
+                while not write.done():
+                    try:
+                        await asyncio.shield(write)
+                    except asyncio.CancelledError:
+                        if write.cancelled():
+                            raise
+                        cancelled_during_commit = True
+                write.result()
         except TimeoutError:
             result = state.result("stopped", "deadline", "运行超出总时间预算。")
         except ModelError as exc:
@@ -57,6 +70,8 @@ class Agent:
         # 等会话写入成功后再发布完成事件，避免失败或冲突时误报成功。
         state.emit(f"run.{result.status}", reason=result.reason, answer=result.answer,
                    turns=result.turns, calls=result.calls, usage=asdict(result.usage))
+        if cancelled_during_commit:
+            raise asyncio.CancelledError
         return result
 
     async def stream(self, question: str) -> AsyncIterator[Event]:

@@ -133,7 +133,7 @@ async def check_cancel():
             if not await asyncio.to_thread(entered.wait, 5):
                 raise TimeoutError("未进入会话写入")
             task.cancel()
-            await asyncio.wait({task}, timeout=1)
+            await asyncio.sleep(0)
         finally:
             release.set()
             with suppress(asyncio.CancelledError):
