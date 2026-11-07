@@ -2,7 +2,7 @@
 
 [启动命令](../README.md) · [执行循环](../backend/app/runtime/loop.py) · [模型客户端](../backend/app/models/client.py) · [真实模型验收](../evals/check_agent.py)
 
-本文记录第一阶段的执行过程。当前 CLI 在计算完成后默认另起一轮[模型审查](../README.md#转化率报告核验)，计入总轮次和 Token。运行事件的 `stage` 可以区分执行与审查。
+本文的运行实例保留第一阶段的历史行为。当前 CLI 已接入[单张调度图](../backend/app/runtime/loop.py)，增加[任务规划](../backend/app/planner/conversion.py)、[模型审查](../README.md#转化率报告核验)和可选[断点恢复](../README.md#断点恢复)。运行事件的 `stage` 区分规划、执行与审查，三者均计入轮次和 Token。
 
 ## 用一次归因任务理解运行过程
 
@@ -25,7 +25,7 @@
 4. [执行器](../backend/app/runtime/executor.py)用 TaskGroup 管理一批任务，信号量限制并发。所有工具只读，依赖上一轮计算的动作需要等待结果回填。运行事件记录真实完成顺序，回填消息保持原始调用顺序并关联 `tool_call_id`。
 5. 模型不再提出调用时，已有成功的分析证据才能交付回答。只有表结构或错误结果时，不采纳无依据的数字。程序只验证计算结果，尚未逐句核查模型最终生成的文字。
 
-这个设计借鉴 Pi 的 [runLoop](https://github.com/earendil-works/pi/blob/94a7f805321d14ee61412d13f5d990d988c39d08/packages/agent/src/agent-loop.ts#L172) 与[并行执行逻辑](https://github.com/earendil-works/pi/blob/94a7f805321d14ee61412d13f5d990d988c39d08/packages/agent/src/agent-loop.ts#L592)。第一阶段直接使用 Python，后续接入 LangGraph 时可以按节点复用模型调用、注册表和执行器。
+这个设计借鉴 Pi 的 [runLoop](https://github.com/earendil-works/pi/blob/94a7f805321d14ee61412d13f5d990d988c39d08/packages/agent/src/agent-loop.ts#L172) 与[并行执行逻辑](https://github.com/earendil-works/pi/blob/94a7f805321d14ee61412d13f5d990d988c39d08/packages/agent/src/agent-loop.ts#L592)。第一阶段直接使用 Python，第三阶段通过 LangGraph 节点复用了模型调用、注册表和执行器。
 
 ## 事件和停止条件
 
@@ -47,4 +47,4 @@
 
 - **模型真的在选工具吗？** 对比只问 7 月转化率与询问变化原因的事件。两次输入同一张表，前者无需分解。用同方向样例对照，见[数据场景测试](../backend/tests/test_data_agent.py)。
 - **并发结果能否错配？** 让第二个工具先完成。检查事件里的完成顺序与下一轮模型收到的调用 ID。参见[运行时测试](../backend/tests/test_runtime.py)。
-- **模型重复调用怎么办？** 试用 `--max-calls 1` 观察超限停止。连续两批的工具名和规范化参数一致时提前停止，不依赖每次都会变的调用 ID。更复杂的循环由总轮次与时间上限兜底。
+- **模型重复调用怎么办？** 试用 `--max-calls 1` 观察超限停止。同一次运行中按工具名和规范化参数复用结果。整批都已执行且无法重试时提前停止。允许安全重试的超时最多再执行一次，当前 DuckDB 查询超时后不重复启动。
