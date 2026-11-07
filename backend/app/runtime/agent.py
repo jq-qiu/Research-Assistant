@@ -12,7 +12,7 @@ from app.models.client import ModelError
 from app.tools.registry import ToolRegistry
 
 from .budget import Budget
-from .checkpoint import CheckpointError, open_checkpoint
+from .checkpoint import CheckpointError, account_for_run, open_checkpoint
 from .events import Event, EventSink
 from .loop import ChatModel, run_loop
 from .messages import ProtocolError
@@ -40,7 +40,22 @@ class Agent:
         state.question = question
         if resume_id:
             state.run_id = resume_id
-        else:
+        try:
+            async with open_checkpoint(self.checkpoint_dir, state.run_id, bool(resume_id)) as saver:
+                with account_for_run(self.checkpoint_dir, state, bool(resume_id)):
+                    return await self._execute(state, saver, bool(resume_id))
+        except CheckpointError as exc:
+            result = state.result("failed", "checkpoint_error", str(exc))
+            self._publish(state, result)
+            return result
+
+    @staticmethod
+    def _publish(state: State, result: RunResult):
+        state.emit(f"run.{result.status}", reason=result.reason, answer=result.answer,
+                   turns=result.turns, calls=result.calls, usage=asdict(result.usage))
+
+    async def _execute(self, state: State, saver, resume: bool) -> RunResult:
+        if not resume:
             state.emit("run.started")
         cancelled_during_commit = False
         try:
@@ -49,7 +64,7 @@ class Agent:
                     state.session_name = self.session.name
                     revision, pairs = await asyncio.to_thread(self.session.load, self.budget.max_history_pairs)
                     state.session_revision = revision
-                if self.session and not resume_id:
+                if self.session and not resume:
                     limit = self.budget.max_history_chars
                     history = recent_messages(pairs, limit, self.registry.compact)
                     if pairs and sum(map(len, pairs[0])) > limit:
@@ -59,10 +74,9 @@ class Agent:
                     state.messages.extend(history)
                     state.emit("session.loaded", session=self.session.name,
                                revision=revision, history_pairs=len(history) // 2)
-                state.messages.append({"role": "user", "content": question})
-                async with open_checkpoint(self.checkpoint_dir, state.run_id, bool(resume_id)) as saver:
-                    result = await run_loop(state, self.model, self.registry, self.policy, self.budget,
-                                            saver=saver, resume=bool(resume_id))
+                state.messages.append({"role": "user", "content": state.question})
+                result = await run_loop(state, self.model, self.registry, self.policy, self.budget,
+                                        saver=saver, resume=resume)
             if self.session and result.status == "completed":
                 # 提交前响应取消。一旦移交写线程，等待真实写入结果，再通知调用方取消。
                 await asyncio.sleep(0)
@@ -93,9 +107,8 @@ class Agent:
         except asyncio.CancelledError:
             state.emit("run.cancelled", usage=asdict(state.usage))
             raise
-        # 等会话写入成功后再发布完成事件，避免失败或冲突时误报成功。
-        state.emit(f"run.{result.status}", reason=result.reason, answer=result.answer,
-                   turns=result.turns, calls=result.calls, usage=asdict(result.usage))
+        # 会话写入成功后再发布完成事件，避免失败或冲突时误报成功。
+        self._publish(state, result)
         if cancelled_during_commit:
             raise asyncio.CancelledError
         return result

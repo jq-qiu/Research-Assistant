@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from app.memory.session import Session
+from app.models.client import ModelError
+from app.models.usage import TokenUsage
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.runtime.checkpoint import open_checkpoint
@@ -37,7 +39,7 @@ class CheckpointTest(unittest.IsolatedAsyncioTestCase):
         events = []
         paused = await self.agent(table=self.missing).run("七月", on_event=events.append)
         self.assertEqual((paused.status, paused.turns), ("needs_input", 0))
-        same = await self.agent(table=self.missing).run(resume_id=paused.run_id)
+        same = await self.agent(table=self.missing).run(resume_id=paused.run_id, on_event=events.append)
         self.assertEqual(same.status, "needs_input")
         run = await self.agent(goal(), RATE, DRAFT, APPROVE).run(resume_id=paused.run_id, on_event=events.append)
         self.assertEqual(run.status, "completed")
@@ -81,6 +83,38 @@ class CheckpointTest(unittest.IsolatedAsyncioTestCase):
         run = await self.agent(goal(), max_turns=20).run("确认", resume_id=paused.run_id)
         self.assertEqual((run.reason, run.turns, run.calls), ("turn_limit", 5, 1))
         self.assertNotIn("4.6%", run.answer)
+
+    async def test_failed_requests_keep_their_cost_and_sequence_on_resume(self):
+        for limit in (3, 4):
+            with self.subTest(limit=limit):
+                events = []
+                replies = iter([goal(), ModelError("截断"), RATE, APPROVE])
+
+                async def reply(messages, *, on_usage, **kwargs):
+                    on_usage(TokenUsage(9, 1, 10))
+                    result = next(replies)
+                    if isinstance(result, ModelError):
+                        raise result
+                    return result
+
+                first = self.agent(max_turns=limit)
+                first.model.chat.side_effect = reply
+                failure = await first.run("七月", on_event=events.append)
+                self.assertEqual((failure.reason, failure.turns, failure.usage.total_tokens), ("model_error", 2, 20))
+                other = self.agent(max_turns=20)
+                other.model.chat.side_effect = reply
+                run = await other.run(resume_id=failure.run_id, on_event=events.append)
+                self.assertEqual(run.reason, "turn_limit" if limit == 3 else "answered")
+                self.assertEqual((run.turns, run.usage.total_tokens), (limit, 10 * limit))
+                self.assertEqual([e.seq for e in events], list(range(1, len(events) + 1)))
+                self.assertEqual([e.turn for e in events if e.kind == "model.usage"], list(range(1, limit + 1)))
+
+    async def test_first_planner_failure_preserves_question_and_missing_usage(self):
+        failure = await self.agent(ModelError("连接中断")).run("七月")
+        self.assertEqual(failure.reason, "model_error")
+        run = await self.agent(goal(), RATE, DRAFT, APPROVE).run(resume_id=failure.run_id)
+        self.assertEqual((run.status, run.turns, run.usage.missing_turns), ("completed", 5, 5))
+        self.assertIn("七月", str(self.model.chat.await_args_list[1].args))
 
     async def test_unknown_id_and_parallel_writer(self):
         with self.assertRaises(ValueError):

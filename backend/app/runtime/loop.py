@@ -87,6 +87,10 @@ class RunGraph:
         self.prompt = state.messages[0]["content"]
         self.progress = Progress(state.messages[-1]["content"], state.messages[1:-1])
 
+    def snapshot(self) -> dict:
+        return dict(snapshot(self.state, self.calls), dataset=self.registry.dataset_version,
+                    budget=asdict(self.budget), review=bool(self.registry.reviewer), tools=self.schemas)
+
     def compile(self, saver):
         self.durable = saver is not None
         builder = StateGraph(Progress)
@@ -96,9 +100,7 @@ class RunGraph:
                 self.progress = values
                 target = await action()
                 if self.durable:
-                    values.saved = snapshot(self.state, self.calls)
-                    values.saved.update(dataset=self.registry.dataset_version, budget=asdict(self.budget),
-                                        review=bool(self.registry.reviewer), tools=self.schemas)
+                    values.saved = self.snapshot()
                 return Command(update=asdict(values), goto=target)
             return invoke
 
@@ -257,6 +259,8 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry, polic
     runner = RunGraph(state, model, registry, policy, budget)
     graph = runner.compile(saver)
     config = {"configurable": {"thread_id": state.run_id}}
+    if saver and not resume:
+        runner.progress.saved = runner.snapshot()
     payload = asdict(runner.progress)
     if resume:
         checkpoint = await graph.aget_state(config)
