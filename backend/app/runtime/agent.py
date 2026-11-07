@@ -1,8 +1,10 @@
 """一次性执行与实时事件流共用同一条执行路径。"""
 
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from app.context.history import recent_messages
 from app.memory.session import Session, SessionError
@@ -10,6 +12,7 @@ from app.models.client import ModelError
 from app.tools.registry import ToolRegistry
 
 from .budget import Budget
+from .checkpoint import CheckpointError, open_checkpoint
 from .events import Event, EventSink
 from .loop import ChatModel, run_loop
 from .messages import ProtocolError
@@ -25,17 +28,28 @@ class Agent:
     budget: Budget = Budget()
     policy: Policy = Policy()
     session: Session | None = None
+    checkpoint_dir: Path | None = None
 
-    async def run(self, question: str, *, on_event: EventSink | None = None) -> RunResult:
-        if not question.strip():
+    async def run(self, question: str = "", *, on_event: EventSink | None = None,
+                  resume_id: str | None = None) -> RunResult:
+        if resume_id is not None and (not self.checkpoint_dir or not re.fullmatch("[a-f0-9]{32}", resume_id)):
+            raise ValueError("恢复任务需要检查点目录及有效的运行 ID")
+        if resume_id is None and not question.strip():
             raise ValueError("请输入分析问题")
         state = State([{"role": "system", "content": self.system_prompt}], on_event or (lambda _: None))
-        state.emit("run.started")
+        state.question = question
+        if resume_id:
+            state.run_id = resume_id
+        else:
+            state.emit("run.started")
         cancelled_during_commit = False
         try:
             async with asyncio.timeout(self.budget.timeout):
                 if self.session:
+                    state.session_name = self.session.name
                     revision, pairs = await asyncio.to_thread(self.session.load, self.budget.max_history_pairs)
+                    state.session_revision = revision
+                if self.session and not resume_id:
                     limit = self.budget.max_history_chars
                     history = recent_messages(pairs, limit, self.registry.compact)
                     if pairs and sum(map(len, pairs[0])) > limit:
@@ -46,12 +60,14 @@ class Agent:
                     state.emit("session.loaded", session=self.session.name,
                                revision=revision, history_pairs=len(history) // 2)
                 state.messages.append({"role": "user", "content": question})
-                result = await run_loop(state, self.model, self.registry, self.policy, self.budget)
+                async with open_checkpoint(self.checkpoint_dir, state.run_id, bool(resume_id)) as saver:
+                    result = await run_loop(state, self.model, self.registry, self.policy, self.budget,
+                                            saver=saver, resume=bool(resume_id))
             if self.session and result.status == "completed":
                 # 提交前响应取消。一旦移交写线程，等待真实写入结果，再通知调用方取消。
                 await asyncio.sleep(0)
                 write = asyncio.create_task(asyncio.to_thread(
-                    self.session.append, revision, state.run_id, question, result.answer,
+                    self.session.append, state.session_revision, state.run_id, state.question, result.answer,
                 ))
                 while not write.done():
                     try:
@@ -72,6 +88,8 @@ class Agent:
             result = state.result("failed", "protocol_error", str(exc))
         except SessionError as exc:
             result = state.result("failed", "session_error", str(exc))
+        except CheckpointError as exc:
+            result = state.result("failed", "checkpoint_error", str(exc))
         except asyncio.CancelledError:
             state.emit("run.cancelled", usage=asdict(state.usage))
             raise
@@ -82,12 +100,12 @@ class Agent:
             raise asyncio.CancelledError
         return result
 
-    async def stream(self, question: str) -> AsyncIterator[Event]:
+    async def stream(self, question: str = "", *, resume_id: str | None = None) -> AsyncIterator[Event]:
         queue: asyncio.Queue[Event | None] = asyncio.Queue()
 
         async def produce():
             try:
-                await self.run(question, on_event=queue.put_nowait)
+                await self.run(question, on_event=queue.put_nowait, resume_id=resume_id)
             finally:
                 queue.put_nowait(None)
 

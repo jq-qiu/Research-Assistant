@@ -7,13 +7,14 @@ from time import monotonic
 from typing import Protocol
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 
 from app.models.usage import UsageSink
 from app.tools.base import NeedsInput
 from app.tools.registry import InvalidPlan, InvalidVerdict, ToolRegistry
 
 from .budget import Budget
+from .checkpoint import CheckpointError, restore, snapshot
 from .executor import CallHistory, execute_batch
 from .messages import Call, parse_turn
 from .policy import Policy
@@ -70,6 +71,8 @@ class Progress:
     status: str = ""
     reason: str = ""
     answer: str = ""
+    supplement: str = ""
+    saved: dict = field(default_factory=dict)
 
 
 class RunGraph:
@@ -84,25 +87,49 @@ class RunGraph:
         self.prompt = state.messages[0]["content"]
         self.progress = Progress(state.messages[-1]["content"], state.messages[1:-1])
 
-    def compile(self):
+    def compile(self, saver):
+        self.durable = saver is not None
         builder = StateGraph(Progress)
 
         def node(action):
             async def invoke(values: Progress):
                 self.progress = values
                 target = await action()
-                return Command(update=asdict(self.progress), goto=target)
+                if self.durable:
+                    values.saved = snapshot(self.state, self.calls)
+                    values.saved.update(dataset=self.registry.dataset_version, budget=asdict(self.budget),
+                                        review=bool(self.registry.reviewer), tools=self.schemas)
+                return Command(update=asdict(values), goto=target)
             return invoke
 
-        for action in (self.plan, self.decide, self.tools, self.verify, self.revise):
+        for action in (self.plan, self.decide, self.tools, self.verify, self.revise, self.await_input):
             builder.add_node(action.__name__, node(action))
         builder.add_edge(START, "plan")
-        return builder.compile()
+        return builder.compile(checkpointer=saver)
 
     def finish(self, status: str, reason: str, answer: str) -> str:
         p = self.progress
         p.status, p.reason, p.answer = status, reason, answer
-        return END
+        return "await_input" if self.durable and status == "needs_input" else END
+
+    async def await_input(self) -> str:
+        # 恢复时本节点从头执行。所有模型请求、工具调用和写操作都放在暂停点之外。
+        p = self.progress
+        supplement = interrupt({"reason": p.reason, "question": p.answer})
+        if p.saved["dataset"] != self.registry.dataset_version:
+            self.state.emit("evidence.invalidated", code="dataset_changed", count=len(self.state.evidence))
+            self.calls = CallHistory()
+            self.state.evidence.clear()
+            p.history = []
+        p.supplement = supplement["text"]
+        if p.supplement:
+            p.question += "\n" + p.supplement
+        self.state.question = p.question
+        self.state.messages = [{"role": "system", "content": self.prompt}, *p.history,
+                               {"role": "user", "content": p.question}]
+        p.status = p.reason = p.answer = p.feedback = p.rejected = ""
+        p.scope, p.gaps, p.last_count, p.assistant = {}, [], 0, None
+        return "plan"
 
     async def structured(self, stage: str, messages: list[dict]) -> str:
         response, _ = await request_turn(self.state, self.model, [], self.budget, stage=stage, messages=messages)
@@ -110,6 +137,8 @@ class RunGraph:
 
     async def plan(self) -> str:
         p = self.progress
+        if self.state.turns >= self.budget.max_turns:
+            return self.finish("stopped", "turn_limit", "已达到最大模型轮数。")
         if self.registry.planner:
             try:
                 p.scope = await self.registry.planner(p.question, p.history, lambda m: self.structured("planner", m))
@@ -121,6 +150,11 @@ class RunGraph:
                                       "\n本次任务范围 " + json.dumps(p.scope, ensure_ascii=False)}
             p.version += 1
             self.state.emit("plan.created", mode=p.scope["mode"], revision=p.version)
+            if self.state.evidence and self.registry.verifier:
+                candidate = self.registry.verifier(p.scope, self.state.evidence, set())
+                if candidate.answer:
+                    self.state.emit("evidence.reused", count=len(self.state.evidence))
+                    return "verify"
         return "decide"
 
     async def decide(self) -> str:
@@ -218,9 +252,44 @@ class RunGraph:
         return "decide"
 
 
-async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
-                   policy: Policy, budget: Budget) -> RunResult:
+async def run_loop(state: State, model: ChatModel, registry: ToolRegistry, policy: Policy, budget: Budget,
+                   *, saver=None, resume: bool = False) -> RunResult:
     runner = RunGraph(state, model, registry, policy, budget)
-    graph = runner.compile()
-    values = await graph.ainvoke(asdict(runner.progress), {"recursion_limit": 6 * budget.max_turns + 8})
+    graph = runner.compile(saver)
+    config = {"configurable": {"thread_id": state.run_id}}
+    payload = asdict(runner.progress)
+    if resume:
+        checkpoint = await graph.aget_state(config)
+        values = checkpoint.values
+        saved = values.get("saved")
+        if not saved:
+            raise CheckpointError("该运行没有可恢复的检查点。")
+        if saved["review"] != bool(registry.reviewer) or saved["tools"] != runner.schemas:
+            raise CheckpointError("工具权限或核验配置与原任务不一致。")
+        supplement = state.question.strip()
+        restore(state, runner.calls, saved)
+        state.question = values["question"]
+        runner.budget = Budget(**saved["budget"])
+        changed = saved["dataset"] != registry.dataset_version
+        if not checkpoint.next:
+            if changed or (supplement and supplement != values["supplement"]):
+                raise CheckpointError("已结束的任务不能更改数据或问题，请新建运行。")
+            state.emit("checkpoint.replayed")
+            return state.result(values["status"], values["reason"], values["answer"])
+        if checkpoint.interrupts:
+            if not changed and (not supplement or supplement == values["supplement"]):
+                return state.result("needs_input", values["reason"], values["answer"])
+            payload = Command(resume={"text": supplement})
+        else:
+            if changed or supplement:
+                raise CheckpointError("仅在任务请求补充时能修改输入。")
+            payload = None
+        state.emit("checkpoint.resumed", revision=values["version"])
+
+    config["recursion_limit"] = 6 * runner.budget.max_turns + 8
+    remaining = runner.budget.timeout - (monotonic() - state.started)
+    if remaining <= 0:
+        raise TimeoutError
+    async with asyncio.timeout(remaining):
+        values = await graph.ainvoke(payload, config, durability="sync" if saver else None)
     return state.result(values["status"], values["reason"], values["answer"])

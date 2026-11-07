@@ -20,6 +20,7 @@ from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 
 
 SESSION_DB = Path(__file__).resolve().parents[2] / ".insightagent" / "sessions.sqlite3"
+CHECKPOINT_DIR = SESSION_DB.parent / "checkpoints"
 
 
 def display(event: Event) -> None:
@@ -27,6 +28,14 @@ def display(event: Event) -> None:
     prefix = f"[+{event.elapsed_ms}ms]"
     if event.kind == "run.started":
         print(prefix, "运行开始", event.run_id)
+    elif event.kind == "checkpoint.resumed":
+        print(prefix, "从检查点继续", event.run_id)
+    elif event.kind == "checkpoint.replayed":
+        print(prefix, "任务已经结束，读取原有结果", event.run_id)
+    elif event.kind == "plan.revised":
+        print(prefix, f"修订计划至第 {data['revision']} 版", data["code"])
+    elif event.kind == "evidence.invalidated":
+        print(prefix, "数据已更换，重新计算相关指标")
     elif event.kind == "session.loaded":
         if data["revision"]:
             print(prefix, f"继续会话 {data['session']}，已载入最近 {data['history_pairs']} 组问答")
@@ -67,7 +76,9 @@ def json_line(event: Event) -> None:
 
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("question", help="分析问题")
+    parser.add_argument("question", nargs="?", default="", help="分析问题，恢复时可补充说明")
+    parser.add_argument("--checkpoint", action="store_true", help="在本机明文保存可恢复的运行状态")
+    parser.add_argument("--resume", help="使用原运行 ID 恢复已保存的任务")
     parser.add_argument("--csv", type=Path, required=True, help="已授权的本地汇总表")
     parser.add_argument("--session", help="在本地保存或继续同名会话，要求 CSV 内容一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
@@ -93,8 +104,9 @@ async def main() -> int:
 
             async with ModelClient() as model:
                 registry = data_registry(table, semantic_review=args.verification == "hybrid")
-                agent = Agent(model, registry, SYSTEM_PROMPT, budget, session=session)
-                result = await agent.run(args.question, on_event=publish)
+                directory = CHECKPOINT_DIR if args.checkpoint or args.resume else None
+                agent = Agent(model, registry, SYSTEM_PROMPT, budget, session=session, checkpoint_dir=directory)
+                result = await agent.run(args.question, on_event=publish, resume_id=args.resume)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
     return {"completed": 0, "needs_input": 2, "stopped": 3, "failed": 1}[result.status]

@@ -32,6 +32,9 @@ class State:
     calls: int = 0
     evidence: list[dict] = field(default_factory=list)
     token_records: list[TokenUsage] = field(default_factory=list)
+    session_name: str | None = None
+    session_revision: int = 0
+    question: str = ""
 
     def record_usage(self, usage: TokenUsage, stage: str) -> None:
         self.token_records.append(usage)
