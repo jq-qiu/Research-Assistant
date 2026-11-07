@@ -39,9 +39,10 @@ type Reviewer = Callable[[str, list[dict], dict, Review, AskModel], Awaitable[Re
 
 class ToolRegistry:
     def __init__(self, *tools: Tool, planner: Planner | None = None, reviewer: Reviewer | None = None,
-                 dataset_version: str | None = None):
+                 dataset_version: str | None = None, compact: Callable[[str], str] | None = None):
         self._tools: dict[str, Tool] = {}
         self.dataset_version = dataset_version
+        self.compact = compact
         self.planner = planner
         self.reviewer = reviewer
         for tool in tools:

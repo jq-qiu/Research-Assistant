@@ -11,7 +11,7 @@ from . import analysis
 from .base import Arguments, NeedsInput, Output, Tool, ToolError
 from .registry import AskModel, Plan, ToolRegistry
 from .semantic import review_conversion
-from .verification import verify_conversion
+from .verification import compact_report, verify_conversion
 
 
 SYSTEM_PROMPT = """你是电商数据分析助手。请用简洁中文回答，只依据当前工具返回的计算结果。
@@ -122,5 +122,6 @@ def data_registry(table: analysis.Dataset, *, semantic_review: bool = True) -> T
              retry_on_timeout=False),
         planner=plan,
         dataset_version=table.version,
+        compact=compact_report,
         reviewer=review_conversion if semantic_review else None,
     )

@@ -23,7 +23,7 @@ from app.tools.base import Arguments, Output, Tool
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 from app.tools.registry import ToolRegistry
 from app.planner.conversion import plan_conversion
-from app.tools.verification import verify_conversion
+from app.tools.verification import compact_report, verify_conversion
 
 
 def request(name, **arguments):
@@ -106,7 +106,9 @@ async def check_limits():
 
     limit = Budget().max_history_chars
     for size in (limit, limit + 1):
-        history = recent_messages([("问", "答" * (size - 1)), ("旧问题", "旧回答")], limit)
+        answer = "2026-07 整体转化率 4.6%（460 / 10000）"
+        history = recent_messages([("问" * (size - len(answer)), answer), ("旧问题", "旧回答")],
+                                  limit, compact_report)
         print("B3 最近问答字符数", size, "保留组数", len(history) // 2)
 
 

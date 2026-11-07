@@ -1,6 +1,21 @@
 """校验转化率任务的证据覆盖范围，由结构化字段生成可核对的分析结论。"""
 
+import re
+
 from .registry import Review
+
+
+def compact_report(answer: str) -> str:
+    """仅从报告开头连续的总体行提取月份，不复制历史数值或分组标签。"""
+    months = []
+    for line in answer.splitlines():
+        match = re.fullmatch(r"([0-9]{4}-[0-9]{2}) 整体转化率 [0-9.]+%（[0-9]+ / [0-9]+）", line)
+        if not match:
+            break
+        months.append(match[1])
+    if not months:
+        return ""
+    return "整体转化率，月份为" + "、".join(months) + "。其余信息已省略，请重新取证。"
 
 
 def _percent(value: float) -> str:

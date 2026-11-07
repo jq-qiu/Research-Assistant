@@ -209,6 +209,30 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["content"] for m in recent_messages(pairs, 5)], ["二", "乙", "三", "丙"])
         self.assertEqual(recent_messages([("长问题", "长回答"), *pairs], 4), [])
 
+    async def test_oversized_history_keeps_scope_and_recomputes(self):
+        self.session.append(0, "long", "旧问题" * 3000, "2026-07 整体转化率 4.6%（460 / 10000）\n额外内容")
+        events = []
+        self.model.chat.side_effect = [goal(months=["2026-06"]), calculate("2026-06"), {"content": "完成"}, APPROVAL]
+        run = await self.agent().run("那上个月呢", on_event=events.append)
+        self.assertEqual(run.status, "completed")
+        self.assertIn("2026-06", run.answer)
+        self.assertIn("history.truncated", [e.kind for e in events])
+        for turn in self.model.chat.await_args_list:
+            messages = str(turn.args[0])
+            self.assertIn("2026-07", messages)
+            self.assertNotIn("旧问题", messages)
+            self.assertNotIn("4.6%", messages)
+            self.assertNotIn("额外内容", messages)
+        history = json.loads(self.model.chat.await_args_list[0].args[0][-1]["content"])["history"]
+        self.assertIn("2026-07", history[1]["content"])
+
+    async def test_unavailable_scope_never_uses_an_older_turn(self):
+        self.session.append(0, "old", "上次", "2026-06 整体转化率 8.4%（840 / 10000）")
+        self.session.append(1, "huge", "长" * 6001, "无法还原")
+        run = await self.agent().run("上个月呢")
+        self.assertEqual((run.status, run.reason), ("needs_input", "history_limit"))
+        self.model.chat.assert_not_awaited()
+
     def test_concurrent_writers_report_one_conflict(self):
         ready = Barrier(2, timeout=5)
 

@@ -36,7 +36,12 @@ class Agent:
             async with asyncio.timeout(self.budget.timeout):
                 if self.session:
                     revision, pairs = await asyncio.to_thread(self.session.load, self.budget.max_history_pairs)
-                    history = recent_messages(pairs, self.budget.max_history_chars)
+                    limit = self.budget.max_history_chars
+                    history = recent_messages(pairs, limit, self.registry.compact)
+                    if pairs and sum(map(len, pairs[0])) > limit:
+                        state.emit("history.truncated", code="scope_only" if history else "unavailable")
+                        if not history:
+                            raise MissingHistory
                     state.messages.extend(history)
                     state.emit("session.loaded", session=self.session.name,
                                revision=revision, history_pairs=len(history) // 2)
@@ -56,6 +61,9 @@ class Agent:
                             raise
                         cancelled_during_commit = True
                 write.result()
+        except MissingHistory:
+            result = state.result("needs_input", "history_limit",
+                                  "上轮问答过长，无法确认追问范围。请另开会话并明确月份和指标。")
         except TimeoutError:
             result = state.result("stopped", "deadline", "运行超出总时间预算。")
         except ModelError as exc:
@@ -93,3 +101,7 @@ class Agent:
             await asyncio.gather(task, return_exceptions=True)
             if not task.cancelled():
                 task.result()
+
+
+class MissingHistory(Exception):
+    """最近一轮没有可放入预算的指代信息。"""
