@@ -62,6 +62,7 @@ class Progress:
     question: str
     history: list[dict]
     scope: dict = field(default_factory=dict)
+    steps: list[dict] = field(default_factory=list)
     version: int = 0
     gaps: list[str] = field(default_factory=list)
     feedback: str = ""
@@ -133,12 +134,53 @@ class RunGraph:
         self.state.messages = [{"role": "system", "content": self.prompt}, *p.history,
                                {"role": "user", "content": p.question}]
         p.status = p.reason = p.answer = p.feedback = p.rejected = ""
-        p.scope, p.gaps, p.last_count, p.assistant = {}, [], 0, None
+        p.scope, p.steps, p.gaps, p.last_count, p.assistant = {}, [], [], 0, None
         return "plan"
 
     async def structured(self, stage: str, messages: list[dict]) -> str:
         response, _ = await request_turn(self.state, self.model, [], self.budget, stage=stage, messages=messages)
         return response["content"]
+
+    def refresh_steps(self, event: str, **details) -> None:
+        p = self.progress
+        if not self.registry.schedule:
+            return
+        current = self.registry.schedule(p.scope, self.state.evidence, set(p.gaps))
+        if event == "plan.updated":
+            if current == p.steps:
+                return
+            # 工具观察改变了任务结构时，生成新版本；仅状态变化不增加版本号。
+            if [s["id"] for s in p.steps] != [s["id"] for s in current]:
+                event = "plan.revised"
+                details["code"] = "reversal"
+        if event in {"plan.created", "plan.revised"}:
+            p.version += 1
+        if event == "plan.revised":
+            details["depends_on"] = sorted({i for step in current for i in step["evidence_ids"]})
+        if event == "plan.completed":
+            for step in current:
+                if step["tool"] is None and step["status"] == "ready":
+                    step["status"] = "completed"
+        p.steps = current
+        # 执行模型只需要动作和依赖状态，证据编号留给审查与追踪。
+        actions = [{k: v for k, v in step.items() if k != "evidence_ids"} for step in current]
+        self.state.messages[0] = {"role": "system", "content": self.prompt +
+                                  "\n本次任务范围 " + json.dumps(p.scope, ensure_ascii=False) +
+                                  "\n当前计划 " + json.dumps(actions, ensure_ascii=False)}
+        self.state.emit(event, revision=p.version, steps=current, **details)
+
+    def step_policy(self) -> Policy:
+        """前置条件不足的工具不向模型开放。修订后只补缺口，权限不得超过原授权。"""
+        p = self.progress
+        if not p.steps:
+            return self.policy
+        blocked = {s["tool"] for s in p.steps if s["status"] == "blocked"}
+        ready = {s["tool"] for s in p.steps if s["tool"] and s["status"] == "ready"}
+        return Policy(frozenset(
+            tool.name for tool in self.registry
+            if self.policy.permits(tool) and tool.name not in blocked
+            and (not p.feedback or not ready or not tool.evidence or tool.name in ready)
+        ))
 
     async def plan(self) -> str:
         p = self.progress
@@ -151,10 +193,7 @@ class RunGraph:
                 return self.finish("failed", "invalid_plan", "任务范围格式错误，未执行工具。")
             except NeedsInput as exc:
                 return self.finish("needs_input", "clarification", str(exc))
-            self.state.messages[0] = {"role": "system", "content": self.prompt +
-                                      "\n本次任务范围 " + json.dumps(p.scope, ensure_ascii=False)}
-            p.version += 1
-            self.state.emit("plan.created", mode=p.scope["mode"], revision=p.version)
+            self.refresh_steps("plan.created", mode=p.scope["mode"])
             if self.state.evidence and self.registry.verifier:
                 candidate = self.registry.verifier(p.scope, self.state.evidence, set())
                 if candidate.answer:
@@ -173,7 +212,8 @@ class RunGraph:
             if ready.answer and ready.answer != p.rejected:
                 p.assistant = None
                 return "verify"
-        p.assistant, calls = await request_turn(state, self.model, self.schemas, self.budget)
+        visible = self.step_policy().schemas(self.registry)
+        p.assistant, calls = await request_turn(state, self.model, visible, self.budget)
         if calls:
             return "tools"
         if not state.evidence:
@@ -190,7 +230,7 @@ class RunGraph:
             if state.calls + len(calls) > self.budget.max_calls:
                 code = "call_limit"
                 return self.finish("stopped", code, "调用次数将超过预算，未执行本批工具。")
-            receipts = await execute_batch(calls, state, self.registry, self.policy, self.budget, self.calls)
+            receipts = await execute_batch(calls, state, self.registry, self.step_policy(), self.budget, self.calls)
             if receipts is None:
                 code = "repeated_batch"
                 return self.finish("stopped", code, "本批请求均已有结果或不可重试，已停止重复执行。")
@@ -205,6 +245,7 @@ class RunGraph:
             code = "batch_returned"
         finally:
             state.emit("turn.finished", stage="agent", batch_size=len(calls), code=code)
+        self.refresh_steps("plan.updated")
         for receipt in receipts:
             if receipt.question is not None:
                 return self.finish("needs_input", "clarification", receipt.question)
@@ -231,6 +272,7 @@ class RunGraph:
                 p.rejected = candidate.answer
                 p.gaps.append(review.code)
         if review.answer:
+            self.refresh_steps("plan.completed")
             state.emit("verification.passed", code=review.code, fact_sources=review.sources)
             return self.finish("completed", "answered", review.answer)
         state.emit("verification.failed", code=review.code)
@@ -245,9 +287,7 @@ class RunGraph:
 
     async def revise(self) -> str:
         p = self.progress
-        p.version += 1
-        self.state.emit("plan.revised", revision=p.version, code=p.reason,
-                        depends_on=list(range(1, p.last_count + 1)))
+        self.refresh_steps("plan.revised", code=p.reason)
         # 审查缺口可能已被先前的额外查询覆盖。先重建候选，再考虑新增工具请求。
         if p.rejected:
             candidate = self.registry.verifier(p.scope, self.state.evidence, set(p.gaps))

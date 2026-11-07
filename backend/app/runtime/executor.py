@@ -120,6 +120,7 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
         receipt = pending[key].result()
         results.append(receipt)
         seen[key] = receipt
-        if not receipt.retryable:
+        # 某个步骤的暂时禁用不应阻断前置任务完成后的合法请求。
+        if not receipt.retryable and receipt.error != "not_allowed":
             history.finished[key] = receipt
     return results

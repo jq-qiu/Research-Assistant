@@ -2,6 +2,8 @@
 
 import re
 
+from app.planner.steps import findings
+
 from .registry import Review
 
 
@@ -51,47 +53,25 @@ def _comparison(periods: dict, changes: dict | None) -> str:
 
 def verify_conversion(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
     """只选择目标范围内的证据。探索任务仅根据审查缺口增加调查深度。"""
-    pair = tuple(scope["months"])
-    mode = scope["mode"]
-    if mode == "explore":
-        if "missing_decomposition" in gaps:
-            mode = "decomposition"
-        elif "missing_groups" in gaps:
-            mode = "groups"
-        else:
-            mode = "overall"
-
-    rates = {}
-    rate_sources = {}
-    groups = changes = None
-    for index, item in enumerate(evidence, 1):
-        data = item["data"]
-        if item["name"] == "calculate_conversion_rate":
-            rates.update(data)
-            rate_sources.update(dict.fromkeys(data, index))
-        elif item["name"] == "group_by_analysis" and tuple(sorted(data["periods"])) == pair:
-            groups = data
-            group_index = index
-        elif item["name"] == "decompose_metrics" and (data["baseline_month"], data["comparison_month"]) == pair:
-            changes = data
-            change_index = index
-
-    if mode == "overall":
-        missing = [m for m in pair if m not in rates]
-        if missing:
+    facts = findings(scope, evidence, gaps)
+    if facts.mode == "overall":
+        if facts.missing_months:
             return Review("missing_month", feedback=(
-                "请用 calculate_conversion_rate 补查 " + "、".join(missing) + " 的整体转化率。"))
-        selected = {m: rates[m] for m in pair}
+                "请用 calculate_conversion_rate 补查 " + "、".join(facts.missing_months) + " 的整体转化率。"))
+        selected = {m: facts.rates[m] for m in facts.periods}
         return Review("overall", answer="\n".join(_overall(m, data) for m, data in selected.items()),
-                      facts=(selected,), sources=(tuple(sorted({rate_sources[m] for m in pair})),))
+                      facts=(selected,), sources=(tuple(sorted(set(facts.rate_sources.values()))),))
 
-    if groups is None:
+    before, after = facts.periods
+    if facts.groups is None:
         return Review("missing_groups", feedback=(
-            f"请用 group_by_analysis 核对 {pair[0]} 至 {pair[1]} 的访客分组。"))
-    split = mode == "decomposition" or (mode == "attribution" and groups["reversal"])
-    if split and changes is None:
+            f"请用 group_by_analysis 核对 {before} 至 {after} 的访客分组。"))
+    if facts.split and facts.changes is None:
         return Review("missing_decomposition", feedback=(
-            f"请用 decompose_metrics 分解 {pair[0]} 至 {pair[1]} 的组内和流量构成贡献。"))
-    return Review("comparison", answer=_comparison(groups["periods"], changes if split else None),
-                  facts=(groups, changes) if split else (groups,),
-                  sources=((group_index,), (change_index,)) if split else ((group_index,),))
+            f"请用 decompose_metrics 分解 {before} 至 {after} 的组内和流量构成贡献。"))
+    rows, sources = (facts.groups,), ((facts.group_index,),)
+    if facts.split:
+        rows += (facts.changes,)
+        sources += ((facts.change_index,),)
+    return Review("comparison", answer=_comparison(facts.groups["periods"], facts.changes if facts.split else None),
+                  facts=rows, sources=sources)

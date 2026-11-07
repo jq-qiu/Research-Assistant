@@ -27,7 +27,7 @@ class Review:
 
 
 type Verifier = Callable[[dict, list[dict], set[str]], Review]
-
+type Schedule = Callable[[dict, list[dict], set[str]], list[dict]]
 
 type AskModel = Callable[[list[dict]], Awaitable[str]]
 type Planner = Callable[[str, list[dict], AskModel], Awaitable[dict]]
@@ -36,12 +36,13 @@ type Reviewer = Callable[[str, list[dict], dict, Review, AskModel], Awaitable[Re
 
 class ToolRegistry:
     def __init__(self, *tools: Tool, planner: Planner | None = None, verifier: Verifier | None = None,
-                 reviewer: Reviewer | None = None,
+                 reviewer: Reviewer | None = None, schedule: Schedule | None = None,
                  dataset_version: str | None = None, compact: Callable[[str], str] | None = None):
         self._tools: dict[str, Tool] = {}
         self.dataset_version = dataset_version
         self.compact = compact
         self.planner = planner
+        self.schedule = schedule
         self.verifier = verifier
         self.reviewer = reviewer
         for tool in tools:
