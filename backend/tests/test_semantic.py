@@ -80,6 +80,28 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.data["code"] for e in self.events if e.kind == "verification.failed"],
                          ["missing_groups", "missing_decomposition"])
 
+    async def test_existing_group_and_split_results_resolve_two_reviews_without_more_tools(self):
+        run = await self.run_case(
+            request("calculate_conversion_rate"), GROUPS, SPLIT, DRAFT,
+            decision("missing_groups"), decision("missing_decomposition"), decision("approve", 1, 2),
+            question="探索两个月转化表现的变化", mode="explore", max_calls=3,
+        )
+        self.assertEqual((run.status, run.calls, run.turns), ("completed", 3, 8))
+        self.assertIn("构成贡献 -4.80", run.answer)
+        self.assertEqual(sum(e.kind == "evidence.reused" for e in self.events), 2)
+        self.assertEqual(sum(e.kind == "tool.started" for e in self.events), 3)
+        reports = [json.loads(args.args[0][-1]["content"])["report"]
+                   for args in self.model.chat.await_args_list[-3:]]
+        self.assertEqual(len(set(reports)), 3)
+
+    async def test_existing_groups_are_reused_without_asking_actor(self):
+        run = await self.run_case(request("calculate_conversion_rate"), GROUPS, DRAFT,
+                                  decision("missing_groups"), decision("approve", 1),
+                                  mode="explore", question="探索6、7月的数据")
+        self.assertEqual((run.status, run.calls, run.turns), ("completed", 2, 6))
+        self.assertIn("新访客转化率", run.answer)
+        self.assertNotIn("组内贡献", run.answer)
+
     async def test_rejection_prevents_delivery_and_session_write(self):
         with tempfile.TemporaryDirectory() as root:
             session = Session("分析", self.table.version, Path(root) / "test.db")

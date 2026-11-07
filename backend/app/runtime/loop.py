@@ -212,9 +212,9 @@ class RunGraph:
 
     async def verify(self) -> str:
         p, state = self.progress, self.state
-        if p.feedback and len(state.evidence) == p.last_count:
-            return self.finish("failed", "insufficient_evidence", p.feedback)
         review = self.registry.verifier(p.scope, state.evidence, set(p.gaps))
+        if p.feedback and len(state.evidence) == p.last_count and not review.answer:
+            return self.finish("failed", "insufficient_evidence", p.feedback)
         if review.answer and self.registry.reviewer:
             if review.answer == p.rejected:
                 return self.finish("failed", "insufficient_evidence", p.feedback)
@@ -238,7 +238,7 @@ class RunGraph:
             return self.finish("needs_input", review.code, review.clarification)
         if not review.feedback:
             return self.finish("failed", "verification_rejected", "候选报告与现有证据不一致，未交付。")
-        if state.turns == self.budget.max_turns or state.calls == self.budget.max_calls:
+        if state.turns == self.budget.max_turns:
             return self.finish("failed", "insufficient_evidence", review.feedback)
         p.reason, p.feedback, p.last_count = review.code, review.feedback, len(state.evidence)
         return "revise"
@@ -248,6 +248,14 @@ class RunGraph:
         p.version += 1
         self.state.emit("plan.revised", revision=p.version, code=p.reason,
                         depends_on=list(range(1, p.last_count + 1)))
+        # 审查缺口可能已被先前的额外查询覆盖。先重建候选，再考虑新增工具请求。
+        if p.rejected:
+            candidate = self.registry.verifier(p.scope, self.state.evidence, set(p.gaps))
+            if candidate.answer and candidate.answer != p.rejected:
+                self.state.emit("evidence.reused", count=len(candidate.facts), fact_sources=candidate.sources)
+                return "verify"
+        if self.state.calls >= self.budget.max_calls:
+            return self.finish("failed", "insufficient_evidence", p.feedback)
         if p.assistant is not None:
             self.state.messages.append(p.assistant)
             p.assistant = None
