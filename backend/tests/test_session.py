@@ -154,7 +154,8 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         def publish(event):
             events.append(event.kind)
             if event.kind == "verification.passed":
-                asyncio.current_task().cancel()
+                # 回调处于图节点的子任务中，取消调用方持有的整次运行。
+                task.cancel()
 
         task = asyncio.create_task(self.agent().run("七月", on_event=publish))
         with self.assertRaises(asyncio.CancelledError):

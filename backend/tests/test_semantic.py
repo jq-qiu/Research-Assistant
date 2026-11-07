@@ -68,6 +68,9 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("构成贡献 -4.80", run.answer)
         self.assertEqual([e.data["stage"] for e in self.events if e.kind == "turn.started"],
                          ["planner", "agent", "agent", "verifier", "agent", "verifier", "agent", "verifier"])
+        revisions = [e.data for e in self.events if e.kind == "plan.revised"]
+        self.assertEqual([(r["revision"], r["code"], r["depends_on"]) for r in revisions],
+                         [(2, "missing_groups", [1]), (3, "missing_decomposition", [1, 2])])
         passed = next(e for e in self.events if e.kind == "verification.passed")
         self.assertEqual(passed.data["fact_sources"], ((2,), (3,)))
         self.assertEqual({r["dataset_version"] for r in run.evidence}, {self.table.version})

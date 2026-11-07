@@ -9,7 +9,7 @@ from app.planner.conversion import plan_conversion
 
 from . import analysis
 from .base import Arguments, NeedsInput, Output, Tool, ToolError
-from .registry import AskModel, Plan, ToolRegistry
+from .registry import AskModel, ToolRegistry
 from .semantic import review_conversion
 from .verification import compact_report, verify_conversion
 
@@ -49,10 +49,9 @@ def data_registry(table: analysis.Dataset, *, semantic_review: bool = True) -> T
             missing = "、".join(table.missing)
             raise NeedsInput(f"缺少 {missing} 列，请补充完整的访问和转化记录后重新提交。")
 
-    async def plan(question: str, history: list[dict], ask: AskModel) -> Plan:
+    async def plan(question: str, history: list[dict], ask: AskModel) -> dict:
         check_fields()
-        scope = await plan_conversion(question, history, tuple(months), ask)
-        return Plan(scope, lambda evidence, gaps: verify_conversion(scope, evidence, gaps))
+        return await plan_conversion(question, history, tuple(months), ask)
 
     async def profile(_: Arguments) -> Output:
         check_fields()
@@ -121,6 +120,7 @@ def data_registry(table: analysis.Dataset, *, semantic_review: bool = True) -> T
         Tool("decompose_metrics", "固定基准月访客结构，分解组内变化和构成变化的贡献", CompareArgs, decompose,
              retry_on_timeout=False),
         planner=plan,
+        verifier=verify_conversion,
         dataset_version=table.version,
         compact=compact_report,
         reviewer=review_conversion if semantic_review else None,

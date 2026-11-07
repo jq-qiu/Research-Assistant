@@ -243,7 +243,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         self.model.chat.side_effect = wait
-        agent = Agent(self.model, self.registry, "系统提示", Budget(timeout=0.02))
+        agent = Agent(self.model, self.registry, "系统提示", Budget(timeout=0.25))
         result = await agent.run("测试", on_event=self.events.append)
         self.assertEqual(result.reason, "deadline")
         self.assertEqual(self.events[-3].kind, "model.cancelled")

@@ -26,24 +26,23 @@ class Review:
     clarification: str = ""
 
 
-@dataclass(frozen=True)
-class Plan:
-    scope: dict
-    verify: Callable[[list[dict], set[str]], Review]
+type Verifier = Callable[[dict, list[dict], set[str]], Review]
 
 
 type AskModel = Callable[[list[dict]], Awaitable[str]]
-type Planner = Callable[[str, list[dict], AskModel], Awaitable[Plan]]
+type Planner = Callable[[str, list[dict], AskModel], Awaitable[dict]]
 type Reviewer = Callable[[str, list[dict], dict, Review, AskModel], Awaitable[Review]]
 
 
 class ToolRegistry:
-    def __init__(self, *tools: Tool, planner: Planner | None = None, reviewer: Reviewer | None = None,
+    def __init__(self, *tools: Tool, planner: Planner | None = None, verifier: Verifier | None = None,
+                 reviewer: Reviewer | None = None,
                  dataset_version: str | None = None, compact: Callable[[str], str] | None = None):
         self._tools: dict[str, Tool] = {}
         self.dataset_version = dataset_version
         self.compact = compact
         self.planner = planner
+        self.verifier = verifier
         self.reviewer = reviewer
         for tool in tools:
             self.register(tool)
