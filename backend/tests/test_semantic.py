@@ -60,12 +60,17 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
     async def test_semantic_gap_can_trigger_new_tools_without_a_keyword_match(self):
         run = await self.run_case(
             request("calculate_conversion_rate"), DRAFT, decision("missing_groups"),
-            GROUPS, DRAFT, decision("missing_decomposition"),
-            SPLIT, DRAFT, decision("approve", 1, 2),
-            question="有人说新来的客户拖累了大盘，站得住脚吗？", mode="explore", max_turns=10,
+            GROUPS, decision("missing_decomposition"),
+            SPLIT, decision("approve", 1, 2),
+            question="有人说新来的客户拖累了大盘，站得住脚吗？", mode="explore",
         )
-        self.assertEqual((run.status, run.turns, run.calls), ("completed", 10, 3))
+        self.assertEqual((run.status, run.turns, run.calls), ("completed", 8, 3))
         self.assertIn("构成贡献 -4.80", run.answer)
+        self.assertEqual([e.data["stage"] for e in self.events if e.kind == "turn.started"],
+                         ["planner", "agent", "agent", "verifier", "agent", "verifier", "agent", "verifier"])
+        passed = next(e for e in self.events if e.kind == "verification.passed")
+        self.assertEqual(passed.data["fact_sources"], ((2,), (3,)))
+        self.assertEqual({r["dataset_version"] for r in run.evidence}, {self.table.version})
         retried = self.model.chat.await_args_list[4].args[0]
         self.assertIn("group_by_analysis", retried[-1]["content"])
         self.assertNotIn("evidence_ids", str(retried))
@@ -93,9 +98,14 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("私有文本", str(self.events))
         self.assertFalse(any(e.kind == "verification.passed" for e in self.events))
 
+    async def test_final_turn_reserved_for_review_if_ready(self):
+        run = await self.run_case(RATE, decision("approve", 1), max_turns=3)
+        self.assertEqual((run.status, run.turns), ("completed", 3))
+        self.assertTrue(self.model.chat.await_args.kwargs["json_output"])
+
     async def test_missing_or_unavailable_verification_never_downgrades(self):
-        run = await self.run_case(RATE, DRAFT, max_turns=3)
-        self.assertEqual((run.status, run.reason, run.turns), ("stopped", "turn_limit", 3))
+        run = await self.run_case(RATE, max_turns=2)
+        self.assertEqual((run.status, run.reason, run.turns), ("stopped", "turn_limit", 2))
         failed = await self.run_case(RATE, DRAFT, ModelError("审查服务繁忙"))
         self.assertEqual((failed.status, failed.reason), ("failed", "model_error"))
         self.assertEqual(failed.usage.missing_turns, 4)

@@ -22,6 +22,7 @@ class Review:
     answer: str = ""
     feedback: str = ""
     facts: tuple[dict, ...] = ()
+    sources: tuple[tuple[int, ...], ...] = ()
     clarification: str = ""
 
 
@@ -37,8 +38,10 @@ type Reviewer = Callable[[str, list[dict], dict, Review, AskModel], Awaitable[Re
 
 
 class ToolRegistry:
-    def __init__(self, *tools: Tool, planner: Planner | None = None, reviewer: Reviewer | None = None):
+    def __init__(self, *tools: Tool, planner: Planner | None = None, reviewer: Reviewer | None = None,
+                 dataset_version: str | None = None):
         self._tools: dict[str, Tool] = {}
+        self.dataset_version = dataset_version
         self.planner = planner
         self.reviewer = reviewer
         for tool in tools:

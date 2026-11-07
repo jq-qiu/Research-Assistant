@@ -47,15 +47,19 @@ def verify_conversion(scope: dict, evidence: list[dict], gaps: set[str]) -> Revi
             mode = "overall"
 
     rates = {}
+    rate_sources = {}
     groups = changes = None
-    for item in evidence:
+    for index, item in enumerate(evidence, 1):
         data = item["data"]
         if item["name"] == "calculate_conversion_rate":
             rates.update(data)
+            rate_sources.update(dict.fromkeys(data, index))
         elif item["name"] == "group_by_analysis" and tuple(sorted(data["periods"])) == pair:
             groups = data
+            group_index = index
         elif item["name"] == "decompose_metrics" and (data["baseline_month"], data["comparison_month"]) == pair:
             changes = data
+            change_index = index
 
     if mode == "overall":
         missing = [m for m in pair if m not in rates]
@@ -64,7 +68,7 @@ def verify_conversion(scope: dict, evidence: list[dict], gaps: set[str]) -> Revi
                 "请用 calculate_conversion_rate 补查 " + "、".join(missing) + " 的整体转化率。"))
         selected = {m: rates[m] for m in pair}
         return Review("overall", answer="\n".join(_overall(m, data) for m, data in selected.items()),
-                      facts=(selected,))
+                      facts=(selected,), sources=(tuple(sorted({rate_sources[m] for m in pair})),))
 
     if groups is None:
         return Review("missing_groups", feedback=(
@@ -74,4 +78,5 @@ def verify_conversion(scope: dict, evidence: list[dict], gaps: set[str]) -> Revi
         return Review("missing_decomposition", feedback=(
             f"请用 decompose_metrics 分解 {pair[0]} 至 {pair[1]} 的组内和流量构成贡献。"))
     return Review("comparison", answer=_comparison(groups["periods"], changes if split else None),
-                  facts=(groups, changes) if split else (groups,))
+                  facts=(groups, changes) if split else (groups,),
+                  sources=((group_index,), (change_index,)) if split else ((group_index,),))

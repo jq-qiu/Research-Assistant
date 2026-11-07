@@ -89,9 +89,9 @@ async def check_scope_and_grading():
 
 async def check_limits():
     steps = (plan("explore", MONTHS), request("calculate_conversion_rate"), END, verdict("missing_groups"),
-             GROUPS, END, verdict("missing_decomposition"),
-             SPLIT, END, verdict("approve", 1, 2))
-    for budget in (Budget(), Budget(max_turns=10)):
+             GROUPS, verdict("missing_decomposition"),
+             SPLIT, verdict("approve", 1, 2))
+    for budget in (Budget(max_turns=7), Budget()):
         run = await replay(*steps, budget=budget).run("有人说新来的客户拖累了大盘，站得住脚吗？")
         print("B1 上限", budget.max_turns, run.status, run.reason, "轮数", run.turns, "证据数", len(run.evidence))
 
