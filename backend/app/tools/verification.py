@@ -1,32 +1,6 @@
 """校验转化率任务的证据覆盖范围，由结构化字段生成可核对的分析结论。"""
 
-import re
-
 from .registry import Review
-
-
-_CHINESE_MONTHS = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
-_MONTH = re.compile(
-    r"(?<!\d)(?:(\d{4})-(0[1-9]|1[0-2])(?!\d)|"
-    r"(?:(\d{4})年)?(0?[1-9]|1[0-2]|十[一二]?|[一二三四五六七八九])月)"
-)
-
-
-def _requested_months(question: str) -> set[str]:
-    """提取明确出现的年月或月份。相对时间仍由模型根据上下文解析。"""
-    months = set()
-    for match in _MONTH.finditer("".join(question.split())):
-        iso_year, iso_month, year, month = match.groups()
-        if iso_year:
-            months.add(f"{iso_year}-{iso_month}")
-            continue
-        number = int(month) if month.isdigit() else _CHINESE_MONTHS.index(month) + 1
-        months.add((year or "") + f"-{number:02d}")
-    return months
-
-
-def _covers(periods: dict, requested: set[str]) -> bool:
-    return all(any(month.endswith(target) for month in periods) for target in requested)
 
 
 def _percent(value: float) -> str:
@@ -60,41 +34,44 @@ def _comparison(periods: dict, changes: dict | None) -> str:
     return "\n".join(lines)
 
 
-def verify_conversion(question: str, evidence: list[dict]) -> Review:
-    requested = _requested_months(question)
-    intent = re.sub(r"(?:不必|不用|无需|不要)(?:分析|做|查|看)?(?:原因|归因|分组|分解)", "", question)
-    split = bool(re.search(r"贡献|分解|量化", intent))
-    attribution = split or bool(re.search(r"为什么|为啥|为何|原因|归因|导致|变差|怎么回事", intent))
-    grouped = attribution or bool(re.search(r"分组|各组|[新老]访客|人群", intent))
+def verify_conversion(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
+    """只选择目标范围内的证据。探索任务仅根据审查缺口增加调查深度。"""
+    pair = tuple(scope["months"])
+    mode = scope["mode"]
+    if mode == "explore":
+        if "missing_decomposition" in gaps:
+            mode = "decomposition"
+        elif "missing_groups" in gaps:
+            mode = "groups"
+        else:
+            mode = "overall"
+
     rates = {}
-    groups = {}
-    changes = {}
+    groups = changes = None
     for item in evidence:
         data = item["data"]
         if item["name"] == "calculate_conversion_rate":
             rates.update(data)
-        elif item["name"] == "group_by_analysis":
-            periods = data["periods"]
-            if _covers(periods, requested):
-                groups[tuple(sorted(periods))] = data
-        elif item["name"] == "decompose_metrics":
-            changes[data["baseline_month"], data["comparison_month"]] = data
+        elif item["name"] == "group_by_analysis" and tuple(sorted(data["periods"])) == pair:
+            groups = data
+        elif item["name"] == "decompose_metrics" and (data["baseline_month"], data["comparison_month"]) == pair:
+            changes = data
 
-    # 语义审查可能要求补查分组，即便原问题没有命中归因关键词。
-    if grouped or groups or (not rates and changes):
-        if not groups:
-            return Review("missing_groups", feedback="缺少指定月份的分组对比，请用 group_by_analysis 核对两期数据。")
-        pair = next(reversed(groups))
-        period_data = groups[pair]
-        decomposition = changes.get(pair)
-        if (split or (attribution and period_data["reversal"])) and not decomposition:
-            return Review("missing_decomposition", feedback=(
-                f"请用 decompose_metrics 分解 {pair[0]} 至 {pair[1]} 的组内和流量构成贡献。"))
-        facts = (period_data, decomposition) if decomposition else (period_data,)
-        return Review("comparison", answer=_comparison(period_data["periods"], decomposition), facts=facts)
+    if mode == "overall":
+        missing = [m for m in pair if m not in rates]
+        if missing:
+            return Review("missing_month", feedback=(
+                "请用 calculate_conversion_rate 补查 " + "、".join(missing) + " 的整体转化率。"))
+        selected = {m: rates[m] for m in pair}
+        return Review("overall", answer="\n".join(_overall(m, data) for m, data in selected.items()),
+                      facts=(selected,))
 
-    if not rates or not _covers(rates, requested):
-        return Review("missing_month", feedback="请用 calculate_conversion_rate 查询问题指定的月份。")
-    selected = [m for m in sorted(rates) if not requested or any(m.endswith(t) for t in requested)]
-    return Review("overall", answer="\n".join(_overall(m, rates[m]) for m in selected),
-                  facts=({m: rates[m] for m in selected},))
+    if groups is None:
+        return Review("missing_groups", feedback=(
+            f"请用 group_by_analysis 核对 {pair[0]} 至 {pair[1]} 的访客分组。"))
+    split = mode == "decomposition" or (mode == "attribution" and groups["reversal"])
+    if split and changes is None:
+        return Review("missing_decomposition", feedback=(
+            f"请用 decompose_metrics 分解 {pair[0]} 至 {pair[1]} 的组内和流量构成贡献。"))
+    return Review("comparison", answer=_comparison(groups["periods"], changes if split else None),
+                  facts=(groups, changes) if split else (groups,))

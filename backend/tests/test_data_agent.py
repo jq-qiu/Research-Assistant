@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+from tests.goals import goal
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.analysis import Dataset, load_table
@@ -33,7 +34,7 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_query_touches_only_needed_tool(self):
         self.model.chat.side_effect = [
-            request("calculate_conversion_rate", month="2026-07"), {"content": "4.6%"},
+            goal(), request("calculate_conversion_rate", month="2026-07"), {"content": "4.6%"},
         ]
         run = await self.agent().run("只问七月")
         self.assertEqual((run.status, run.calls), ("completed", 1))
@@ -43,7 +44,7 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_month_mismatch_requests_fresh_evidence(self):
         self.model.chat.side_effect = [
-            request("calculate_conversion_rate", month="2026-06"), {"content": "8.4%"},
+            goal(), request("calculate_conversion_rate", month="2026-06"), {"content": "8.4%"},
             request("calculate_conversion_rate", month="2026-07"), {"content": "仍然是8.4%"},
         ]
         run = await self.agent().run("2026 年 7 月转化率是多少")
@@ -51,24 +52,24 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.answer, "2026-07 整体转化率 4.6%（460 / 10000）")
 
     async def test_single_month_ignores_other_months_and_negated_requests(self):
-        self.model.chat.side_effect = [request("calculate_conversion_rate"), {"content": "已完成"}]
+        self.model.chat.side_effect = [goal(), request("calculate_conversion_rate"), {"content": "已完成"}]
         run = await self.agent().run("只查七月整体转化率，不用分析原因")
         self.assertEqual(run.answer, "2026-07 整体转化率 4.6%（460 / 10000）")
         self.assertEqual(run.calls, 1)
 
     async def test_premature_answer_leads_to_targeted_checks_and_grounded_report(self):
         self.model.chat.side_effect = [
-            request("calculate_conversion_rate", month="2026-07"), {"content": "新访客变差了"},
+            goal("attribution"), request("calculate_conversion_rate", month="2026-07"), {"content": "新访客变差了"},
             request("group_by_analysis", **PERIODS), {"content": "投放出了问题"},
             request("decompose_metrics", **PERIODS), {"content": "组内贡献 -4.8，构成贡献 +1.0"},
         ]
         events = []
         run = await self.agent().run("为什么7月比6月下降了？", on_event=events.append)
-        self.assertEqual((run.status, run.calls, run.turns), ("completed", 3, 6))
+        self.assertEqual((run.status, run.calls, run.turns), ("completed", 3, 7))
         self.assertEqual([e.data["code"] for e in events if e.kind == "verification.failed"],
                          ["missing_groups", "missing_decomposition"])
-        self.assertIn("group_by_analysis", self.model.chat.await_args_list[2].args[0][-1]["content"])
-        self.assertIn("decompose_metrics", self.model.chat.await_args_list[4].args[0][-1]["content"])
+        self.assertIn("group_by_analysis", self.model.chat.await_args_list[3].args[0][-1]["content"])
+        self.assertIn("decompose_metrics", self.model.chat.await_args_list[5].args[0][-1]["content"])
         self.assertIn("新访客转化率 2% → 3%", run.answer)
         self.assertIn("组内贡献 +1.00 个百分点，构成贡献 -4.80 个百分点，合计变化 -3.80 个百分点", run.answer)
         self.assertNotIn("投放出了问题", run.answer)
@@ -78,7 +79,7 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
         table = Dataset("扩展样本", self.table.rows + (("2026-08", "老访客", 100, 10),
                                                          ("2026-08", "新访客", 100, 3)), ())
         self.model.chat.side_effect = [
-            request("group_by_analysis", **PERIODS),
+            goal("attribution"), request("group_by_analysis", **PERIODS),
             request("decompose_metrics", baseline_month="2026-06", comparison_month="2026-08"),
             {"content": "已完成"}, {"content": "直接结束"},
         ]
@@ -87,19 +88,19 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2026-06 至 2026-07", run.answer)
 
     async def test_verification_cannot_exceed_budget(self):
-        for budget in (Budget(max_turns=2), Budget(max_calls=1)):
+        for budget in (Budget(max_turns=3), Budget(max_calls=1)):
             self.model.chat.side_effect = [
-                request("calculate_conversion_rate", month="2026-07"), {"content": "推测下降原因"},
+                goal("attribution"), request("calculate_conversion_rate", month="2026-07"), {"content": "推测下降原因"},
             ]
             run = await Agent(self.model, data_registry(self.table), SYSTEM_PROMPT, budget).run("下降原因")
-            self.assertEqual((run.status, run.reason, run.turns), ("failed", "insufficient_evidence", 2))
+            self.assertEqual((run.status, run.reason, run.turns), ("failed", "insufficient_evidence", 3))
 
     async def test_direction_and_contributions_are_computed_from_input(self):
         table = Dataset("反向样例", tuple(
             ("2026-07" if m == "2026-06" else "2026-06", g, v, c) for m, g, v, c in self.table.rows
         ), ())
         self.model.chat.side_effect = [
-            request("group_by_analysis", **PERIODS), request("decompose_metrics", **PERIODS),
+            goal("attribution"), request("group_by_analysis", **PERIODS), request("decompose_metrics", **PERIODS),
             {"content": "整体下降了"},
         ]
         result = await self.agent(table).run("为什么整体转化率提高了")
@@ -108,6 +109,8 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_decision_is_based_on_the_last_observation(self):
         async def decide(messages, **options):
+            if options["json_output"]:
+                return goal("attribution")
             if messages[-1]["role"] == "user":
                 return request("group_by_analysis", **PERIODS)
             result = json.loads(messages[-1]["content"])["data"]
@@ -136,11 +139,11 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1].kind, "run.needs_input")
         self.assertIn("visits", events[-1].data["answer"])
         self.assertFalse(any(e.kind == "tool.succeeded" for e in events))
-        self.model.chat.assert_awaited_once()
+        self.model.chat.assert_not_awaited()
 
     async def test_new_group_needs_clarification(self):
         table = Dataset("新增分组", self.table.rows + (("2026-07", "新增访客", 100, 1),), ())
-        self.model.chat.return_value = request("decompose_metrics", **PERIODS)
+        self.model.chat.side_effect = [goal("attribution"), request("decompose_metrics", **PERIODS)]
         run = await self.agent(table).run("分析原因")
         self.assertEqual(run.status, "needs_input")
         self.assertIn("分组不一致", run.answer)
@@ -148,7 +151,7 @@ class DataAgentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_period_and_forbidden_path_cannot_be_used(self):
         self.model.chat.side_effect = [
-            request("profile_dataset", path="不允许读取的文件"),
+            goal(), request("profile_dataset", path="不允许读取的文件"),
             request("calculate_conversion_rate", month="2026-03"),
             request("profile_dataset"), {"content": "随便给出一个结果"},
         ]

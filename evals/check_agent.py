@@ -1,4 +1,4 @@
-"""真实桥接的三条验收路径。只传入合成表和问题，调用会消耗对话模型额度。"""
+"""真实桥接的验收路径。只传入合成表和问题，调用会消耗对话模型额度。"""
 
 import json
 import re
@@ -12,6 +12,10 @@ CASES = [
     ("单月查询", "segments.csv", "只查 2026 年 7 月的整体转化率，给我分子和分母。"),
     ("变化归因", "segments.csv", "为什么 7 月整体转化率相较 6 月下降了？是新访客表现变差了吗？请用数据验证。"),
     ("缺少分母", "missing_visits.csv", "7 月整体转化率是多少？"),
+    *(("单月查询", "segments.csv", "只查7月整体转化率，" + tail)
+      for tail in ("不用分析原因", "不需要分析原因", "不进行归因", "不需要分组或分解")),
+    ("多月查询", "segments.csv", "6、7月的整体转化率分别是多少？"),
+    ("多月查询", "segments.csv", "列出所有月份的整体转化率。"),
 ]
 
 
@@ -23,7 +27,9 @@ def _normalize(line: str) -> str:
 def matches_report(name: str, answer: str) -> bool:
     """本组样例采用固定渲染格式，按独立参考值核对每一行，不允许重复或新增断言。"""
     expected = ["2026-07 整体转化率 4.6%（460 / 10000）"]
-    if name == "变化归因":
+    if name == "多月查询":
+        expected.append("2026-06 整体转化率 8.4%（840 / 10000）")
+    elif name == "变化归因":
         expected.extend([
             "2026-06 整体转化率 8.4%（840 / 10000）",
             "新访客转化率 2% → 3%，流量占比 20% → 80%。",
@@ -52,7 +58,7 @@ def check(name: str, filename: str, question: str) -> bool:
     reviews = [e for e in events if e["kind"] == "model.succeeded" and e["data"].get("stage") == "verifier"]
     last = events[-1]
     answer = last["data"].get("answer", "")
-    print(f"{name}  {last['kind']}  {last['elapsed_ms']}ms  模型审查 {len(reviews)} 次  "
+    print(f"{question}  {last['kind']}  {last['elapsed_ms']}ms  模型审查 {len(reviews)} 次  "
           f"完成顺序  {' → '.join(tools) or '无成功调用'}")
     if name == "缺少分母":
         return (proc.returncode == 2 and last["kind"] == "run.needs_input"
@@ -62,7 +68,7 @@ def check(name: str, filename: str, question: str) -> bool:
         return False
     if not reviews or reviews[-1]["turn"] != last["turn"] or not matches_report(name, answer):
         return False
-    if name == "单月查询":
+    if name in {"单月查询", "多月查询"}:
         return ("calculate_conversion_rate" in tools
                 and set(tools) <= {"profile_dataset", "calculate_conversion_rate"})
     return {"group_by_analysis", "decompose_metrics"} <= set(tools)

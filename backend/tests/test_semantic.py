@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+from tests.goals import goal
 from app.memory.session import Session
 from app.models.client import ModelError
 from app.runtime.agent import Agent
@@ -36,14 +37,14 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
         self.model = AsyncMock()
         self.events = []
 
-    async def run_case(self, *responses, question="七月整体转化率", session=None, **limits):
-        self.model.chat.side_effect = responses
+    async def run_case(self, *responses, question="七月整体转化率", session=None, mode="overall", **limits):
+        self.model.chat.side_effect = [goal(mode), *responses]
         agent = Agent(self.model, data_registry(self.table), SYSTEM_PROMPT, Budget(**limits), session=session)
         return await agent.run(question, on_event=self.events.append)
 
     async def test_isolated_review_uses_exact_deliverable_and_current_facts(self):
         run = await self.run_case(RATE, DRAFT, decision("approve", 1))
-        self.assertEqual((run.status, run.turns, run.calls), ("completed", 3, 1))
+        self.assertEqual((run.status, run.turns, run.calls), ("completed", 4, 1))
         review = self.model.chat.await_args
         self.assertTrue(review.kwargs["json_output"])
         self.assertFalse(review.kwargs["tools"])
@@ -58,14 +59,14 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_semantic_gap_can_trigger_new_tools_without_a_keyword_match(self):
         run = await self.run_case(
-            RATE, DRAFT, decision("missing_groups"),
+            request("calculate_conversion_rate"), DRAFT, decision("missing_groups"),
             GROUPS, DRAFT, decision("missing_decomposition"),
             SPLIT, DRAFT, decision("approve", 1, 2),
-            question="有人说新来的客户拖累了大盘，站得住脚吗？", max_turns=9,
+            question="有人说新来的客户拖累了大盘，站得住脚吗？", mode="explore", max_turns=10,
         )
-        self.assertEqual((run.status, run.turns, run.calls), ("completed", 9, 3))
+        self.assertEqual((run.status, run.turns, run.calls), ("completed", 10, 3))
         self.assertIn("构成贡献 -4.80", run.answer)
-        retried = self.model.chat.await_args_list[3].args[0]
+        retried = self.model.chat.await_args_list[4].args[0]
         self.assertIn("group_by_analysis", retried[-1]["content"])
         self.assertNotIn("evidence_ids", str(retried))
         self.assertEqual([e.data["code"] for e in self.events if e.kind == "verification.failed"],
@@ -93,11 +94,11 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e.kind == "verification.passed" for e in self.events))
 
     async def test_missing_or_unavailable_verification_never_downgrades(self):
-        run = await self.run_case(RATE, DRAFT, max_turns=2)
-        self.assertEqual((run.status, run.reason, run.turns), ("stopped", "turn_limit", 2))
+        run = await self.run_case(RATE, DRAFT, max_turns=3)
+        self.assertEqual((run.status, run.reason, run.turns), ("stopped", "turn_limit", 3))
         failed = await self.run_case(RATE, DRAFT, ModelError("审查服务繁忙"))
         self.assertEqual((failed.status, failed.reason), ("failed", "model_error"))
-        self.assertEqual(failed.usage.missing_turns, 3)
+        self.assertEqual(failed.usage.missing_turns, 4)
         self.assertNotIn("4.6%", failed.answer)
 
     async def test_rejected_report_requires_fresh_evidence_before_another_review(self):
@@ -105,11 +106,11 @@ class SemanticTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(steps=len(retry)):
                 result = await self.run_case(RATE, DRAFT, decision("missing_groups"), *retry)
                 self.assertEqual(result.reason, "insufficient_evidence")
-                self.assertEqual(result.turns, 3 + len(retry))
+                self.assertEqual(result.turns, 4 + len(retry))
 
     async def test_rules_still_block_incomplete_comparison_before_review(self):
         run = await self.run_case(RATE, DRAFT, GROUPS, DRAFT, SPLIT, DRAFT, decision("approve", 1, 2),
-                                  question="为什么7月比6月低")
+                                  question="为什么7月比6月低", mode="attribution")
         self.assertEqual(run.status, "completed")
         self.assertEqual([e.data["stage"] for e in self.events if e.kind == "turn.started"],
-                         ["agent"] * 6 + ["verifier"])
+                         ["planner"] + ["agent"] * 6 + ["verifier"])

@@ -11,6 +11,7 @@ import httpx
 
 from app.models.client import ModelClient, ModelError
 from app.models.usage import RunUsage, TokenUsage
+from tests.goals import goal
 from app.runtime.agent import Agent
 from app.tools.analysis import Dataset
 from app.tools.data_tools import data_registry
@@ -50,6 +51,9 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
         def respond(request):
             body = json.loads(request.content)
             self.assertNotIn("prompt_tokens", request.content.decode())
+            if "response_format" in body:
+                return httpx.Response(200, json={"choices": [{"message": goal()}],
+                                                 "usage": {"prompt_tokens": 8, "completion_tokens": 2}})
             final = body["messages"][-1]["role"] == "tool"
             message = {"content": "20%"} if final else {"tool_calls": [{
                 "type": "function", "id": "q",
@@ -68,11 +72,11 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
             full = await agent.run("完整", on_event=events.append)
             partial = await agent.run("缺一轮")
         self.assertEqual(full.status, "completed")
-        self.assertEqual(full.usage, RunUsage(2, 0, 40, 4, 44))
-        self.assertEqual(partial.usage, RunUsage(1, 1, 10, 2, 12))
+        self.assertEqual(full.usage, RunUsage(3, 0, 48, 6, 54))
+        self.assertEqual(partial.usage, RunUsage(2, 1, 18, 4, 22))
         self.assertEqual([(e.turn, e.data["total_tokens"]) for e in events if e.kind == "model.usage"],
-                         [(1, 12), (2, 32)])
-        self.assertEqual(events[-1].data["usage"]["total_tokens"], 44)
+                         [(1, 10), (2, 12), (3, 32)])
+        self.assertEqual(events[-1].data["usage"]["total_tokens"], 54)
 
     async def test_truncated_reply_still_reports_usage(self):
         payload = {"usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
@@ -88,7 +92,8 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
             if "response_format" in body:
                 self.assertEqual(body["response_format"], {"type": "json_object"})
                 self.assertNotIn("tools", body)
-                message = {"content": '{"decision":"approve","evidence_ids":[1]}'}
+                message = ({"content": '{"decision":"approve","evidence_ids":[1]}'}
+                           if "report" in json.loads(body["messages"][-1]["content"]) else goal())
                 usage = {"prompt_tokens": 100, "completion_tokens": 12, "total_tokens": 112}
             else:
                 self.assertIn("tools", body)
@@ -104,9 +109,9 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
         async with self.client(respond) as client:
             run = await Agent(client, data_registry(table), "系统").run("七月", on_event=events.append)
         self.assertEqual(run.status, "completed")
-        self.assertEqual(run.usage, RunUsage(3, 0, 180, 32, 212))
+        self.assertEqual(run.usage, RunUsage(4, 0, 280, 44, 324))
         self.assertEqual([(e.data["stage"], e.data["total_tokens"]) for e in events if e.kind == "model.usage"],
-                         [("agent", 50), ("agent", 50), ("verifier", 112)])
+                         [("planner", 112), ("agent", 50), ("agent", 50), ("verifier", 112)])
 
     async def test_separate_keys_tools_and_token_rotation(self):
         def respond(request):

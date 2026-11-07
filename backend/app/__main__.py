@@ -33,7 +33,7 @@ def display(event: Event) -> None:
         else:
             print(prefix, "新会话", data["session"])
     elif event.kind == "turn.started":
-        action = "模型审查报告" if data["stage"] == "verifier" else "等待模型决策"
+        action = {"planner": "确认任务范围", "verifier": "模型审查报告"}.get(data["stage"], "等待模型决策")
         print(prefix, f"第 {event.turn} 轮，{action}")
     elif event.kind == "model.usage":
         print(prefix, f"本轮 Token 输入 {data['prompt_tokens']}，输出 {data['completion_tokens']}")

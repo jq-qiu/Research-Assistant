@@ -1,11 +1,13 @@
 """单一模型循环。模型决定动作，运行时控制权限、预算和消息配对。"""
 
 import asyncio
+import json
 from time import monotonic
 from typing import Protocol
 
 from app.models.usage import UsageSink
-from app.tools.registry import InvalidVerdict, ToolRegistry
+from app.tools.base import NeedsInput
+from app.tools.registry import InvalidPlan, InvalidVerdict, ToolRegistry
 
 from .budget import Budget
 from .executor import execute_batch
@@ -20,10 +22,10 @@ class ChatModel(Protocol):
 
 
 async def request_turn(state: State, model: ChatModel, schemas: list[dict],
-                       budget: Budget, *, review_messages: list[dict] | None = None) -> tuple[dict, list[Call]]:
-    reviewing = review_messages is not None
-    stage = "verifier" if reviewing else "agent"
-    messages = review_messages if reviewing else list(state.messages)
+                       budget: Budget, *, stage: str = "agent",
+                       messages: list[dict] | None = None) -> tuple[dict, list[Call]]:
+    structured = stage != "agent"
+    messages = messages if structured else list(state.messages)
     state.turns += 1
     state.emit("turn.started", stage=stage)
     state.emit("model.started", stage=stage, message_count=len(messages))
@@ -31,9 +33,11 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
     kind = "model.failed"
     try:
         message = await model.chat(messages, tools=schemas, max_tokens=budget.max_tokens,
-                                   json_output=reviewing, on_usage=lambda u: state.record_usage(u, stage))
+                                   json_output=structured, on_usage=lambda u: state.record_usage(u, stage))
         response = parse_turn(message)
-        if reviewing and response[1]:
+        if stage == "planner" and response[1]:
+            raise InvalidPlan
+        if stage == "verifier" and response[1]:
             raise InvalidVerdict
         kind = "model.succeeded"
         return response
@@ -50,11 +54,23 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
     question = state.messages[-1]["content"]
     history = state.messages[1:-1]
 
-    async def ask_reviewer(messages: list[dict]) -> str:
-        # 单独构建审查上下文，既不暴露工具，也不把审查回复写回执行历史。
-        response, _ = await request_turn(state, model, [], budget, review_messages=messages)
-        state.emit("turn.finished", stage="verifier", batch_size=0)
+    async def structured(stage: str, messages: list[dict]) -> str:
+        response, _ = await request_turn(state, model, [], budget, stage=stage, messages=messages)
+        state.emit("turn.finished", stage=stage, batch_size=0)
         return response["content"]
+
+    plan = None
+    gaps = set()
+    if registry.planner:
+        try:
+            plan = await registry.planner(question, history, lambda m: structured("planner", m))
+        except InvalidPlan:
+            return state.result("failed", "invalid_plan", "任务范围格式错误，未执行工具。")
+        except NeedsInput as exc:
+            return state.result("needs_input", "clarification", str(exc))
+        state.messages[0] = {"role": "system", "content": state.messages[0]["content"] +
+                             "\n本次任务范围 " + json.dumps(plan.scope, ensure_ascii=False)}
+        state.emit("plan.created", mode=plan.scope["mode"])
 
     previous = None
     last_feedback = ""
@@ -66,13 +82,13 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
             state.emit("turn.finished", stage="agent", batch_size=0)
             if not state.evidence:
                 return state.result("failed", "no_evidence", "没有成功的计算结果，无法确认回答。")
-            if not registry.verifier:
+            if not plan:
                 return state.result("completed", "answered", assistant["content"])
 
             # 同一份被退回的报告不得通过反复请求审查碰运气。
             if last_feedback and len(state.evidence) == last_evidence_count:
                 return state.result("failed", "insufficient_evidence", last_feedback)
-            review = registry.verifier(question, state.evidence)
+            review = plan.verify(state.evidence, gaps)
             if review.answer and registry.reviewer:
                 if review.answer == rejected_report:
                     return state.result("failed", "insufficient_evidence", last_feedback)
@@ -80,12 +96,14 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
                     return state.result("stopped", "turn_limit", "轮次不足，未完成模型审查。")
                 candidate = review
                 try:
-                    review = await registry.reviewer(question, history, candidate, ask_reviewer)
+                    review = await registry.reviewer(question, history, plan.scope, candidate,
+                                                     lambda m: structured("verifier", m))
                 except InvalidVerdict:
                     state.emit("verification.failed", code="invalid_verdict")
                     return state.result("failed", "invalid_verdict", "审查结果或证据编号无效，未交付报告。")
                 if review.feedback:
                     rejected_report = candidate.answer
+                    gaps.add(review.code)
             if review.answer:
                 state.emit("verification.passed", code=review.code)
                 return state.result("completed", "answered", review.answer)

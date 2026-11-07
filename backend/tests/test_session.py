@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 from app import __main__ as cli
 from app.context.history import recent_messages
+from tests.goals import goal
 from app.memory.session import Session, SessionError
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
@@ -53,10 +54,10 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         return code, [json.loads(line) for line in output.getvalue().splitlines()]
 
     async def test_cli_does_not_persist_without_session(self):
-        self.model.chat.side_effect = [calculate("2026-07"), {"content": "4.6%"}]
+        self.model.chat.side_effect = [goal(), calculate("2026-07"), {"content": "4.6%"}]
         code, events = await self.cli_run("--verification", "rules", "七月")
         self.assertEqual(code, 0)
-        self.assertEqual(self.model.chat.await_count, 2)
+        self.assertEqual(self.model.chat.await_count, 3)
         self.assertFalse(self.path.exists())
         self.assertNotIn("session.loaded", [event["kind"] for event in events])
 
@@ -64,7 +65,7 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         trace = self.path.parent.parent / "test.trace.jsonl"
         call = calculate("2026-07")
         call["tool_calls"][0]["id"] = "外部标识"
-        self.model.chat.side_effect = [call, {"content": "私有回答"}, APPROVAL]
+        self.model.chat.side_effect = [goal(), call, {"content": "私有回答"}, APPROVAL]
         code, events = await self.cli_run("--session", "内部", "--trace", str(trace), "机密问题")
         self.assertEqual(code, 0)
         content = trace.read_text(encoding="utf-8")
@@ -74,7 +75,7 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         for private in ("机密问题", "内部", "私有回答", "外部标识", "2026-07", "4.6%"):
             self.assertNotIn(private, content)
         self.assertEqual([row["data"]["stage"] for row in lines if row["kind"] == "model.succeeded"],
-                         ["agent", "agent", "verifier"])
+                         ["planner", "agent", "agent", "verifier"])
         self.assertNotIn("evidence_ids", content)
         tool = next(row["data"] for row in lines if row["kind"] == "tool.succeeded")
         self.assertGreater(tool["result_chars"], 0)
@@ -87,21 +88,21 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_followup_restores_only_completed_pairs_and_recomputes(self):
         self.model.chat.side_effect = [
-            calculate("2026-07"), {"content": "4.6%", "reasoning_content": "内部推理"}, APPROVAL,
-            calculate("2026-06"), {"content": "8.4%"}, APPROVAL,
+            goal(), calculate("2026-07"), {"content": "4.6%", "reasoning_content": "内部推理"}, APPROVAL,
+            goal(months=["2026-06"]), calculate("2026-06"), {"content": "8.4%"}, APPROVAL,
         ]
         first, events = await self.cli_run("--session", "转化率", "七月")
         second, resumed = await self.cli_run("--session", "转化率", "上个月呢")
         self.assertEqual((first, second), (0, 0))
         self.assertNotEqual(events[0]["run_id"], resumed[0]["run_id"])
         self.assertEqual(resumed[1]["data"], {"session": "转化率", "revision": 1, "history_pairs": 1})
-        self.assertEqual(self.model.chat.await_args_list[3].args[0][1:], [
+        self.assertEqual(self.model.chat.await_args_list[5].args[0][1:], [
             {"role": "user", "content": "七月"},
             {"role": "assistant", "content": "2026-07 整体转化率 4.6%（460 / 10000）"},
             {"role": "user", "content": "上个月呢"},
         ])
-        material = json.loads(self.model.chat.await_args_list[5].args[0][1]["content"])
-        self.assertEqual(material["history"], self.model.chat.await_args_list[3].args[0][1:-1])
+        material = json.loads(self.model.chat.await_args_list[7].args[0][1]["content"])
+        self.assertEqual(material["history"], self.model.chat.await_args_list[5].args[0][1:-1])
         self.assertEqual(material["question"], "上个月呢")
         self.assertNotIn("2026-07", str(material["evidence"]))
         self.assertEqual(resumed[-1]["data"]["calls"], 1)
@@ -121,19 +122,19 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_answer_cannot_replace_evidence_or_save_failed_question(self):
         self.session.append(0, "old", "七月", "4.6%")
-        self.model.chat.return_value = {"content": "4.6%"}
+        self.model.chat.side_effect = [goal(), {"content": "4.6%"}]
         run = await self.agent().run("再算一次")
         self.assertEqual(run.reason, "no_evidence")
         self.assertFalse(run.evidence)
-        self.model.chat.return_value = calculate("2026-07")
-        stopped = await self.agent(max_turns=1).run("未完成")
+        self.model.chat.side_effect = [goal(), calculate("2026-07")]
+        stopped = await self.agent(max_turns=2).run("未完成")
         self.assertEqual(stopped.reason, "turn_limit")
         self.assertEqual(self.session.load(4), (1, [("七月", "4.6%")]))
 
     async def test_stale_writer_never_announces_completion(self):
         async def decide(messages, **options):
             if options["json_output"]:
-                return APPROVAL
+                return APPROVAL if "report" in json.loads(messages[-1]["content"]) else goal(months=["2026-06"])
             if messages[-1]["role"] == "user":
                 self.session.append(0, "other", "抢先提交", "已完成")
                 return calculate("2026-06")

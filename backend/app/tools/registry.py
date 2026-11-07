@@ -10,6 +10,10 @@ class InvalidVerdict(Exception):
     """审查协议出错，不把模型原文放进事件、会话或最终答案。"""
 
 
+class InvalidPlan(Exception):
+    """任务规划的结构无效，禁止继续执行。"""
+
+
 @dataclass(frozen=True)
 class Review:
     """证据齐全时交付核算后的答案，缺证据时向模型返回补查要求。"""
@@ -21,15 +25,21 @@ class Review:
     clarification: str = ""
 
 
-type Verifier = Callable[[str, list[dict]], Review]
-type AskReviewer = Callable[[list[dict]], Awaitable[str]]
-type Reviewer = Callable[[str, list[dict], Review, AskReviewer], Awaitable[Review]]
+@dataclass(frozen=True)
+class Plan:
+    scope: dict
+    verify: Callable[[list[dict], set[str]], Review]
+
+
+type AskModel = Callable[[list[dict]], Awaitable[str]]
+type Planner = Callable[[str, list[dict], AskModel], Awaitable[Plan]]
+type Reviewer = Callable[[str, list[dict], dict, Review, AskModel], Awaitable[Review]]
 
 
 class ToolRegistry:
-    def __init__(self, *tools: Tool, verifier: Verifier | None = None, reviewer: Reviewer | None = None):
+    def __init__(self, *tools: Tool, planner: Planner | None = None, reviewer: Reviewer | None = None):
         self._tools: dict[str, Tool] = {}
-        self.verifier = verifier
+        self.planner = planner
         self.reviewer = reviewer
         for tool in tools:
             self.register(tool)

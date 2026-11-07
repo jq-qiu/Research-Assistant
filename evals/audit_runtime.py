@@ -22,6 +22,7 @@ from app.tools.analysis import load_table
 from app.tools.base import Arguments, Output, Tool
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 from app.tools.registry import ToolRegistry
+from app.planner.conversion import plan_conversion
 from app.tools.verification import verify_conversion
 
 
@@ -42,6 +43,17 @@ GROUPS = request("group_by_analysis", **PAIR)
 SPLIT = request("decompose_metrics", **PAIR)
 END = {"content": "计算结束"}
 APPROVE = verdict("approve", 1)
+MONTHS = ("2026-06", "2026-07")
+
+
+def plan(mode="overall", months=("2026-07",)):
+    return {"content": json.dumps({"mode": mode, "months": months})}
+
+
+async def check_scope(question, months, facts):
+    ask = AsyncMock(return_value=plan(months=months)["content"])
+    scope = await plan_conversion(question, [], MONTHS, ask)
+    return verify_conversion(scope, facts, set())
 
 
 def replay(*responses, budget=Budget(), session=None, registry=None):
@@ -52,17 +64,18 @@ def replay(*responses, budget=Budget(), session=None, registry=None):
 
 async def check_scope_and_grading():
     # 执行实际工具，从同一次运行中截取不同证据组合，不假定真实模型会批准错误报告。
-    run = await replay(JULY, GROUPS, SPLIT, END, verdict("approve", 1, 2)).run("对比6月和7月，量化贡献")
+    run = await replay(plan("decomposition", MONTHS), JULY, GROUPS, SPLIT, END,
+                       verdict("approve", 1, 2)).run("对比6月和7月，量化贡献")
     if run.status != "completed":
         raise RuntimeError(f"未取得样例报告，停止审查，原因 {run.reason}")
     july, groups, _ = run.evidence
     for tail in ("不用分析原因", "不需要分析原因", "不进行归因", "不需要分组或分解"):
         question = "只查7月整体转化率，" + tail
-        print("A1", tail, verify_conversion(question, [july]).code)
+        print("A1", tail, (await check_scope(question, ["2026-07"], [july])).code)
     for question in ("列出所有月份的整体转化率", "6、7月的整体转化率分别是多少"):
-        review = verify_conversion(question, [july])
+        review = await check_scope(question, "all" if "所有" in question else MONTHS, [july])
         print("A2", question, review.code, review.answer)
-    print("A3 多查分组后", verify_conversion("只查7月整体转化率", [july, groups]).code)
+    print("A3 多查分组后", (await check_scope("只查7月整体转化率", ["2026-07"], [july, groups])).code)
 
     for label, answer in (
         ("原始报告", run.answer),
@@ -75,9 +88,10 @@ async def check_scope_and_grading():
 
 
 async def check_limits():
-    steps = (JULY, END, verdict("missing_groups"), GROUPS, END, verdict("missing_decomposition"),
+    steps = (plan("explore", MONTHS), request("calculate_conversion_rate"), END, verdict("missing_groups"),
+             GROUPS, END, verdict("missing_decomposition"),
              SPLIT, END, verdict("approve", 1, 2))
-    for budget in (Budget(), Budget(max_turns=9)):
+    for budget in (Budget(), Budget(max_turns=10)):
         run = await replay(*steps, budget=budget).run("有人说新来的客户拖累了大盘，站得住脚吗？")
         print("B1 上限", budget.max_turns, run.status, run.reason, "轮数", run.turns, "证据数", len(run.evidence))
 
@@ -113,7 +127,7 @@ async def check_cancel():
     with tempfile.TemporaryDirectory() as root:
         session = PausedSession("审查", TABLE.version, Path(root) / "session.db")
         events = []
-        agent = replay(JULY, END, APPROVE, session=session)
+        agent = replay(plan(), JULY, END, APPROVE, session=session)
         task = asyncio.create_task(agent.run("7月整体转化率", on_event=events.append))
         try:
             if not await asyncio.to_thread(entered.wait, 5):

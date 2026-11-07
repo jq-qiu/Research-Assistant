@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from .registry import AskReviewer, InvalidVerdict, Review
+from .registry import AskModel, InvalidVerdict, Review
 
 
 class Verdict(BaseModel):
@@ -44,9 +44,11 @@ _CLARIFY = {
 }
 
 
-async def review_conversion(question: str, history: list[dict], candidate: Review, ask: AskReviewer) -> Review:
+async def review_conversion(question: str, history: list[dict], scope: dict,
+                            candidate: Review, ask: AskModel) -> Review:
     evidence = [{"id": i, "data": data} for i, data in enumerate(candidate.facts, 1)]
-    material = {"question": question, "history": history, "report": candidate.answer, "evidence": evidence}
+    material = {"question": question, "history": history, "scope": scope,
+                "report": candidate.answer, "evidence": evidence}
     content = await ask([
         {"role": "system", "content": _PROMPT},
         {"role": "user", "content": json.dumps(material, ensure_ascii=False, allow_nan=False)},
