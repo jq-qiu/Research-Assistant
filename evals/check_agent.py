@@ -16,6 +16,9 @@ CASES = [
       for tail in ("不用分析原因", "不需要分析原因", "不进行归因", "不需要分组或分解")),
     ("多月查询", "segments.csv", "6、7月的整体转化率分别是多少？"),
     ("多月查询", "segments.csv", "列出所有月份的整体转化率。"),
+    ("单月查询", "segments.csv", "不要查6月，只看7月的整体转化率。"),
+    ("连续区间", "month_range.csv", "逐月列出6月到8月的整体转化率。"),
+    ("变化归因", "segments.csv", "请定量分解6月到7月的整体转化率变化，分别列出组内和流量构成贡献。"),
 ]
 
 
@@ -27,8 +30,10 @@ def _normalize(line: str) -> str:
 def matches_report(name: str, answer: str) -> bool:
     """本组样例采用固定渲染格式，按独立参考值核对每一行，不允许重复或新增断言。"""
     expected = ["2026-07 整体转化率 4.6%（460 / 10000）"]
-    if name == "多月查询":
+    if name in {"多月查询", "连续区间"}:
         expected.append("2026-06 整体转化率 8.4%（840 / 10000）")
+        if name == "连续区间":
+            expected.append("2026-08 整体转化率 5%（5 / 100）")
     elif name == "变化归因":
         expected.extend([
             "2026-06 整体转化率 8.4%（840 / 10000）",
@@ -68,7 +73,12 @@ def check(name: str, filename: str, question: str) -> bool:
         return False
     if not reviews or reviews[-1]["turn"] != last["turn"] or not matches_report(name, answer):
         return False
-    if name in {"单月查询", "多月查询"}:
+    finished = [e for e in events if e["kind"] == "plan.completed"]
+    if len(finished) != 1 or not finished[0]["data"]["steps"]:
+        return False
+    if any(s["status"] != "completed" for s in finished[0]["data"]["steps"]):
+        return False
+    if name in {"单月查询", "多月查询", "连续区间"}:
         return ("calculate_conversion_rate" in tools
                 and set(tools) <= {"profile_dataset", "calculate_conversion_rate"})
     return {"group_by_analysis", "decompose_metrics"} <= set(tools)

@@ -25,6 +25,14 @@ class GradingTest(unittest.TestCase):
             self.assertTrue(matches_report(name, report))
             self.assertTrue(matches_report(name, report.replace("4.6%", "4.60%").replace("+1.00 ", "+1 ")))
 
+    def test_interval_rejects_missing_or_out_of_range_rows(self):
+        june = "2026-06 整体转化率 8.4%（840 / 10000）"
+        august = "2026-08 整体转化率 5%（5 / 100）"
+        full = "\n".join([june, JULY, august])
+        self.assertTrue(matches_report("连续区间", full))
+        self.assertFalse(matches_report("连续区间", "\n".join([june, august])))
+        self.assertFalse(matches_report("连续区间", full + "\n2026-09 整体转化率 6%（6 / 100）"))
+
     def test_unjustified_or_duplicate_assertions(self):
         for extra in ("七月转化率为99%。", "广告投放导致了整体下降。", JULY):
             self.assertFalse(matches_report("变化归因", REPORT + "\n" + extra))
