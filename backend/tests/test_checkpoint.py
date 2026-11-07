@@ -1,5 +1,6 @@
 """用实际 SQLite 文件和独立的图实例验证暂停、恢复、换表与重复确认。"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,6 +53,16 @@ class CheckpointTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.model.chat.await_count, 4)
         changed = await self.agent(table=self.missing).run(resume_id=run.run_id)
         self.assertEqual(changed.reason, "checkpoint_error")
+
+    async def test_correction_replaces_stale_month_but_keeps_context(self):
+        paused = await self.agent(goal("clarify", [])).run("只查8月整体转化率")
+        run = await self.agent(goal(), RATE, DRAFT, APPROVE).run("说错了，改查7月", resume_id=paused.run_id)
+        self.assertEqual(run.status, "completed")
+        self.assertEqual(run.answer, "2026-07 整体转化率 4.6%（460 / 10000）")
+        for index in (1, 4):
+            material = json.loads(self.model.chat.await_args_list[index].args[0][-1]["content"])
+            self.assertEqual(material["question"], "说错了，改查7月")
+            self.assertIn("8月", str(material["history"]))
 
     async def test_repeat_confirmation_reuses_evidence_and_appends_once(self):
         events = []

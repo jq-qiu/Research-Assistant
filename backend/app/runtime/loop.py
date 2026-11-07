@@ -125,7 +125,10 @@ class RunGraph:
             p.history = []
         p.supplement = supplement["text"]
         if p.supplement:
-            p.question += "\n" + p.supplement
+            # 旧问题是澄清上下文，不能再当作本次指令中的硬约束。
+            p.history = [*p.history, {"role": "user", "content": p.question},
+                         {"role": "assistant", "content": p.answer}]
+            p.question = p.supplement
         self.state.question = p.question
         self.state.messages = [{"role": "system", "content": self.prompt}, *p.history,
                                {"role": "user", "content": p.question}]

@@ -1,0 +1,84 @@
+"""用表内年月核对模型选择的时间范围，区分枚举、连续区间和排除项。"""
+
+import re
+
+from app.tools.base import NeedsInput
+
+
+_NUMBERS = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
+_PART = r"(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])"
+_SPAN = r"(?:到|至|~|～|—)"
+_DATE = re.compile(
+    rf"(?<!\d)(?:(\d{{4}})-(0[1-9]|1[0-2])(?!\d)|(?:(\d{{4}})年)?"
+    rf"((?:{_PART}[、,，和及])*(?:{_PART}))(?:月|(?={_SPAN})))"
+)
+_EXCLUDE = re.compile(r"(?:排除|除去?|去掉|剔除|不含|不包括|(?:不|不用|不要|无需|不需要)(?:查询|查看|查|看|统计))$")
+_ALL = re.compile(r"(所有|全部|每个|各个|每一|各)月份?")
+
+
+def _months(match: re.Match, available: tuple[str, ...]) -> list[str]:
+    iso_year, iso_month, year, parts = match.groups("")
+    if iso_year:
+        return [f"{iso_year}-{iso_month}"]
+    result = []
+    for part in re.split("[、,，和及]", parts):
+        number = int(part) if part.isdigit() else _NUMBERS.index(part) + 1
+        matches = [m for m in available if m.endswith(f"{year}-{number:02d}")]
+        if len(matches) != 1:
+            raise NeedsInput("请确认年份和月份，所选月份不存在或跨年重名。")
+        result.append(matches[0])
+    return result
+
+
+def _between(left: str, right: str, available: tuple[str, ...]) -> set[str]:
+    """逐个检查月份，避免直接切片忽略表中缺月。"""
+    current, end = sorted((left, right))
+    periods = set()
+    while current <= end:
+        if current not in available:
+            raise NeedsInput(f"指定区间缺少 {current}，请补充数据或缩小范围。")
+        periods.add(current)
+        if current == end:
+            break
+        year, month = map(int, current.split("-"))
+        current = f"{year + month // 12:04d}-{month % 12 + 1:02d}"
+    return periods
+
+
+def resolve_months(question: str, proposed: list[str] | str, available: tuple[str, ...],
+                   *, overall: bool) -> list[str]:
+    text = "".join(question.split())
+    included, excluded, interior = set(), set(), set()
+    previous = None
+    end = 0
+    negative = False
+    for match in _DATE.finditer(text):
+        prefix = text[end:match.start()]
+        months = _months(match, available)
+        span = previous and re.fullmatch(_SPAN, prefix)
+        if not span:
+            negative = bool(_EXCLUDE.search(prefix))
+        elif overall:
+            interval = _between(previous, months[0], available)
+            if negative:
+                excluded.update(interval)
+            else:
+                interior.update(interval - {previous, months[0]})
+        (excluded if negative else included).update(months)
+        end, previous = match.end(), months[-1]
+
+    # 未限定区间的“所有月份”以表为准，区间中的“每月”仅指该区间。
+    if proposed == "all" or (_ALL.search(text) and not included):
+        chosen = set(available) - excluded
+    else:
+        chosen = set(proposed)
+        if len(chosen) != len(proposed) or chosen & excluded:
+            raise NeedsInput("规划包含重复或已排除的月份，请确认查询范围。")
+    required = (included | interior) - excluded
+    if included <= chosen and overall:
+        chosen.update(interior - excluded)
+    if not chosen or not chosen <= set(available):
+        raise NeedsInput("目标月份不在数据范围内，请重新确认。")
+    if not required <= chosen or (overall and required and chosen != required):
+        raise NeedsInput("计划与问题中的月份不一致，请确认需要查询的月份。")
+    return sorted(chosen)

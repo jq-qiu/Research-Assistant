@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from app.runtime.agent import Agent
-from app.tools.analysis import load_table
+from app.tools.analysis import Dataset, load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 from tests.goals import goal
 from tests.test_semantic import DRAFT, GROUPS, RATE, SPLIT, decision, request
@@ -45,6 +45,35 @@ class PlanningTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(question=question):
                 result = await self.run_case(question, plan)
                 self.assertEqual((result.status, result.calls), ("needs_input", 0))
+
+    async def test_excluded_month_is_not_a_target(self):
+        for question in ("不要查6月，只看7月", "只查7月，不看6月", "除6月外的所有月份"):
+            run = await self.run_case(question, goal(), RATE, DRAFT, decision("approve", 1))
+            self.assertEqual(run.answer, "2026-07 整体转化率 4.6%（460 / 10000）")
+        wrong = await self.run_case("不要查6月，只看7月", goal(months=["2026-06"]))
+        self.assertEqual((wrong.status, wrong.calls), ("needs_input", 0))
+
+    async def test_period_bounds_cover_every_month(self):
+        self.table = Dataset("更多月份", self.table.rows + (("2026-08", "访客", 100, 5),
+                                                          ("2026-09", "访客", 100, 3)), ())
+        for question in ("逐月列出6月到8月的转化率", "2026年六月至八月每个月的转化率", "2026-06 到 2026-08"):
+            for proposed in (["2026-06", "2026-07", "2026-08"], ["2026-06", "2026-08"]):
+                result = await self.run_case(question, goal(months=proposed),
+                                             request("calculate_conversion_rate"), DRAFT, hybrid=False)
+                self.assertEqual([row[:7] for row in result.answer.splitlines()],
+                                 ["2026-06", "2026-07", "2026-08"])
+
+    async def test_cross_year_range_and_missing_intermediate_period(self):
+        rows = (("2025-12", "A", 50, 1), ("2026-02", "A", 50, 4))
+        self.table = Dataset("缺月", rows, ())
+        question = "2025年12月到2026年2月的整体转化率"
+        plan = goal(months=["2025-12", "2026-02"])
+        missing = await self.run_case(question, plan)
+        self.assertEqual((missing.status, missing.calls), ("needs_input", 0))
+        self.assertIn("2026-01", missing.answer)
+        self.table = Dataset("连续", rows + (("2026-01", "A", 50, 2),), ())
+        result = await self.run_case(question, plan, request("calculate_conversion_rate"), DRAFT, hybrid=False)
+        self.assertIn("2026-01 整体转化率 4%", result.answer)
 
     async def test_extra_tools_never_expand_an_overall_report(self):
         for hybrid in (True, False):
