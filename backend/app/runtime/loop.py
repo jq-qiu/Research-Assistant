@@ -10,7 +10,7 @@ from app.tools.base import NeedsInput
 from app.tools.registry import InvalidPlan, InvalidVerdict, ToolRegistry
 
 from .budget import Budget
-from .executor import execute_batch
+from .executor import CallHistory, execute_batch
 from .messages import Call, parse_turn
 from .policy import Policy
 from .state import RunResult, State
@@ -46,6 +46,8 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
         raise
     finally:
         state.emit(kind, stage=stage, duration_ms=round((monotonic() - started) * 1000))
+        if kind != "model.succeeded" or not response[1]:
+            state.emit("turn.finished", stage=stage, batch_size=0, code=kind)
 
 
 async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
@@ -56,7 +58,6 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
 
     async def structured(stage: str, messages: list[dict]) -> str:
         response, _ = await request_turn(state, model, [], budget, stage=stage, messages=messages)
-        state.emit("turn.finished", stage=stage, batch_size=0)
         return response["content"]
 
     plan = None
@@ -72,7 +73,7 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
                              "\n本次任务范围 " + json.dumps(plan.scope, ensure_ascii=False)}
         state.emit("plan.created", mode=plan.scope["mode"])
 
-    previous = None
+    history_calls = CallHistory()
     last_feedback = ""
     last_evidence_count = 0
     rejected_report = ""
@@ -89,8 +90,6 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
         else:
             assistant, calls = await request_turn(state, model, schemas, budget)
         if not calls:
-            if assistant is not None:
-                state.emit("turn.finished", stage="agent", batch_size=0)
             if not state.evidence:
                 return state.result("failed", "no_evidence", "没有成功的计算结果，无法确认回答。")
             if not plan:
@@ -134,23 +133,26 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry,
             })
             continue
 
-        # 超额批次整体拒绝，避免先执行一部分才发现没有剩余预算。
-        if state.calls + len(calls) > budget.max_calls:
-            return state.result("stopped", "call_limit", "调用次数将超过预算，未执行本批工具。")
-        fingerprint = sorted(c.fingerprint() for c in calls)
-        if fingerprint == previous:
-            return state.result("stopped", "repeated_batch", "连续两轮请求相同，已停止重复执行。")
-        previous = fingerprint
-        state.calls += len(calls)
-        state.messages.append(assistant)
-        receipts = await execute_batch(calls, state, registry, policy, budget)
-        for call, receipt in zip(calls, receipts, strict=True):
-            state.messages.append(call.reply(receipt.content))
-            if receipt.evidence is not None:
-                if registry.dataset_version:
-                    receipt.evidence["dataset_version"] = registry.dataset_version
-                state.evidence.append(receipt.evidence)
-        state.emit("turn.finished", stage="agent", batch_size=len(calls))
+        # 即使整批拒绝、异常或取消也要关闭已开始的轮次。
+        code = "interrupted"
+        try:
+            if state.calls + len(calls) > budget.max_calls:
+                code = "call_limit"
+                return state.result("stopped", code, "调用次数将超过预算，未执行本批工具。")
+            receipts = await execute_batch(calls, state, registry, policy, budget, history_calls)
+            if receipts is None:
+                code = "repeated_batch"
+                return state.result("stopped", code, "本批请求均已有结果或不可重试，已停止重复执行。")
+            state.messages.append(assistant)
+            for call, receipt in zip(calls, receipts, strict=True):
+                state.messages.append(call.reply(receipt.content))
+                if receipt.evidence is not None:
+                    if registry.dataset_version:
+                        receipt.evidence["dataset_version"] = registry.dataset_version
+                    state.evidence.append(receipt.evidence)
+            code = "batch_returned"
+        finally:
+            state.emit("turn.finished", stage="agent", batch_size=len(calls), code=code)
         for receipt in receipts:
             if receipt.question is not None:
                 return state.result("needs_input", "clarification", receipt.question)

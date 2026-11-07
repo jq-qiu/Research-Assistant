@@ -33,6 +33,8 @@ class Tool[T: Arguments]:
     handler: Callable[[T], Awaitable[Output]]
     read_only: bool = True
     evidence: bool = True
+    # 同步任务转入线程后，协程超时不代表后台任务已结束。
+    retry_on_timeout: bool = True
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.name):

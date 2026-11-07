@@ -147,6 +147,43 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reason, "repeated_batch")
         self.read.assert_awaited_once()
 
+    async def test_mixed_timeout_retries_only_the_failed_call(self):
+        counts = {1: 0, 2: 0}
+
+        async def read(args):
+            counts[args.value] += 1
+            if args.value == 2 and counts[2] == 1:
+                raise TimeoutError
+            return Output("成功", {"result": args.value})
+
+        self.read.side_effect = read
+        result = await self.run_case(batch(call("a"), call("b", '{"value":2}')),
+                                     batch(call("c", '{"value":2}'), call("d")), FINAL)
+        self.assertEqual((result.status, result.calls), ("completed", 4))
+        self.assertEqual(counts, {1: 1, 2: 2})
+        self.assertEqual([e["call_id"] for e in result.evidence], ["a", "c"])
+        returned = self.model.chat.await_args.args[0][-2:]
+        self.assertEqual([r["tool_call_id"] for r in returned], ["c", "d"])
+        self.assertEqual([json.loads(r["content"])["data"]["result"] for r in returned], [2, 1])
+
+    async def test_retry_is_bounded_and_rounds_are_closed(self):
+        self.read.side_effect = TimeoutError()
+        run = await self.run_case(batch(call("a")), batch(call("b")), batch(call("c")))
+        self.assertEqual((run.reason, self.read.await_count), ("repeated_batch", 2))
+        self.assertEqual([e.turn for e in self.events if e.kind == "turn.started"],
+                         [e.turn for e in self.events if e.kind == "turn.finished"])
+        self.registry = ToolRegistry(Tool("read", "可能仍在后台运行", Params, self.read, retry_on_timeout=False))
+        run = await self.run_case(batch(call("a")), batch(call("b")))
+        self.assertEqual((run.reason, self.read.await_count), ("repeated_batch", 3))
+
+    async def test_duplicate_requests_share_result_but_each_gets_a_reply(self):
+        result = await self.run_case(batch(call("a"), call("b")), FINAL)
+        self.assertEqual(len(result.evidence), 1)
+        self.read.assert_awaited_once()
+        returned = self.model.chat.await_args.args[0][-2:]
+        self.assertEqual([r["tool_call_id"] for r in returned], ["a", "b"])
+        self.assertEqual(returned[0]["content"], returned[1]["content"])
+
     async def test_malformed_or_duplicate_call_id_rejects_entire_batch(self):
         bad = [batch(call("a"), call("a")), batch(call("a"), {"id": "b"}),
                {"tool_calls": "not a list"}, {"content": "  "}]
@@ -209,8 +246,9 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         agent = Agent(self.model, self.registry, "系统提示", Budget(timeout=0.02))
         result = await agent.run("测试", on_event=self.events.append)
         self.assertEqual(result.reason, "deadline")
-        self.assertEqual(self.events[-2].kind, "model.cancelled")
-        self.assertGreater(self.events[-2].data["duration_ms"], 0)
+        self.assertEqual(self.events[-3].kind, "model.cancelled")
+        self.assertGreater(self.events[-3].data["duration_ms"], 0)
+        self.assertEqual(self.events[-2].kind, "turn.finished")
         self.assertEqual(result.usage.missing_turns, 1)
         self.assertIsNone(result.usage.total_tokens)
         result = await self.run_case(ModelError("网络超时"))

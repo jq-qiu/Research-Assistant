@@ -21,13 +21,26 @@ class Receipt:
     content: str
     evidence: dict | None = None
     question: str | None = None
+    error: str | None = None
+    retryable: bool = False
+
+
+type Fingerprint = tuple[str, str]
+
+
+class CallHistory:
+    """仅在一次运行内有效，复用已返回的消息，不把缓存再次计入证据。"""
+
+    def __init__(self):
+        self.finished: dict[Fingerprint, Receipt] = {}
+        self.retry: set[Fingerprint] = set()
 
 
 async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
-                        policy: Policy, budget: Budget) -> list[Receipt]:
+                        policy: Policy, budget: Budget, history: CallHistory) -> list[Receipt] | None:
     slots = asyncio.Semaphore(budget.max_parallel)
 
-    async def execute(call: Call, index: int) -> Receipt:
+    async def execute(call: Call, index: int, key: Fingerprint) -> Receipt:
         identity = {"name": call.name, "call_id": call.id}
         trace = {**identity, "tool_index": index}
         started = None
@@ -35,11 +48,11 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
         def duration() -> int:
             return round((monotonic() - started) * 1000) if started is not None else 0
 
-        def reject(code: str, hint: str) -> Receipt:
+        def reject(code: str, hint: str, *, retryable: bool = False) -> Receipt:
             state.emit("tool.failed", **trace, duration_ms=duration(), code=code, summary=hint)
             payload = {"ok": False, "error": code, "hint": hint}
             return Receipt(json.dumps(payload, ensure_ascii=False),
-                           question=hint if code == "needs_input" else None)
+                           question=hint if code == "needs_input" else None, error=code, retryable=retryable)
 
         tool = registry.get(call.name)
         if tool is None or not policy.permits(tool):
@@ -69,6 +82,9 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
             except ToolError as exc:
                 return reject("bad_request", str(exc))
             except TimeoutError:
+                if tool.read_only and tool.retry_on_timeout and key not in history.retry:
+                    history.retry.add(key)
+                    return reject("timeout", "工具超时，可用相同参数再试一次或缩小范围", retryable=True)
                 return reject("timeout", "工具超时，请缩小范围或停止")
             except Exception:
                 # 私有异常可能含路径、数据行或凭据，禁止原样送给模型。
@@ -82,6 +98,28 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
                             "summary": output.summary, "data": output.data}
             return Receipt(content, evidence)
 
+    keys = [call.fingerprint() for call in calls]
+    if all(key in history.finished for key in keys):
+        return None
+    # 先按原始顺序选出每个请求的首次调用，避免同一批内启动两份相同计算。
+    pending = {}
+    state.calls += len(calls)
     async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(execute(call, i)) for i, call in enumerate(calls, 1)]
-    return [task.result() for task in tasks]
+        for i, (call, key) in enumerate(zip(calls, keys, strict=True), 1):
+            if key not in history.finished and key not in pending:
+                pending[key] = group.create_task(execute(call, i, key))
+
+    results = []
+    seen = dict(history.finished)
+    for i, (call, key) in enumerate(zip(calls, keys, strict=True), 1):
+        if key in seen:
+            cached = seen[key]
+            state.emit("tool.reused", name=call.name, call_id=call.id, tool_index=i, code=cached.error)
+            results.append(Receipt(cached.content, error=cached.error))
+            continue
+        receipt = pending[key].result()
+        results.append(receipt)
+        seen[key] = receipt
+        if not receipt.retryable:
+            history.finished[key] = receipt
+    return results

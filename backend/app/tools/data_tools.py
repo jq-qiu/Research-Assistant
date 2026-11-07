@@ -114,9 +114,12 @@ def data_registry(table: analysis.Dataset, *, semantic_review: bool = True) -> T
 
     return ToolRegistry(
         Tool("profile_dataset", "查看数据范围和字段，无需参数", Arguments, profile, evidence=False),
-        Tool("calculate_conversion_rate", "以总转化量除以总访问量，查询整体转化率", RateArgs, overall),
-        Tool("group_by_analysis", "按访客类型对比两个月，检查分组与整体方向是否相反", CompareArgs, groups),
-        Tool("decompose_metrics", "固定基准月访客结构，分解组内变化和构成变化的贡献", CompareArgs, decompose),
+        Tool("calculate_conversion_rate", "以总转化量除以总访问量，查询整体转化率", RateArgs, overall,
+             retry_on_timeout=False),
+        Tool("group_by_analysis", "按访客类型对比两个月，检查分组与整体方向是否相反", CompareArgs, groups,
+             retry_on_timeout=False),
+        Tool("decompose_metrics", "固定基准月访客结构，分解组内变化和构成变化的贡献", CompareArgs, decompose,
+             retry_on_timeout=False),
         planner=plan,
         dataset_version=table.version,
         reviewer=review_conversion if semantic_review else None,
