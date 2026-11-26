@@ -25,6 +25,7 @@ __pycache__/
 *.duckdb.wal
 *.log
 *.trace.jsonl
+*.evidence.json
 
 # 前端依赖
 node_modules/

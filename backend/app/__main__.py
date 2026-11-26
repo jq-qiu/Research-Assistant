@@ -1,4 +1,4 @@
-"""命令行运行一次基于真实模型的转化率分析任务。"""
+"""命令行运行转化率分析或显式启用受限 Python 表格分析。"""
 
 import argparse
 import asyncio
@@ -14,6 +14,7 @@ from app.models.client import ModelClient
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.runtime.events import Event
+from app.runtime.state import RunResult
 from app.runtime.trace import write_trace
 from app.tools.analysis import load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
@@ -41,7 +42,7 @@ def display(event: Event) -> None:
     elif event.kind == "evidence.reused":
         print(prefix, "使用已有计算结果重新核验")
     elif event.kind == "evidence.invalidated":
-        print(prefix, "数据已更换，重新计算相关指标")
+        print(prefix, "数据或问题范围已更改，重新计算相关指标")
     elif event.kind == "session.loaded":
         if data["revision"]:
             print(prefix, f"继续会话 {data['session']}，已载入最近 {data['history_pairs']} 组问答")
@@ -57,7 +58,7 @@ def display(event: Event) -> None:
     elif event.kind == "verification.failed":
         print(prefix, "核验未通过", data["code"])
     elif event.kind == "verification.passed":
-        print(prefix, "分析证据已核对")
+        print(prefix, "报告含未独立复算的探索结果" if data["code"] == "exploratory" else "分析证据已核对")
     elif event.kind == "tool.failed" and data["code"] == "needs_input":
         print(prefix, data["name"], "需要补充信息")
     elif event.kind.startswith("tool."):
@@ -80,15 +81,32 @@ def json_line(event: Event) -> None:
     print(json.dumps(asdict(event), ensure_ascii=False), flush=True)
 
 
+def export_evidence(path: Path, result: RunResult, version: str) -> None:
+    # 白名单导出。模型代码、用户提问、原始消息和内部调用参数留在运行时。
+    facts = [{"id": i, "tool": item["name"], "data": item["data"]}
+             for i, item in enumerate(result.evidence, 1)]
+    record = {"run_id": result.run_id, "dataset_version": version, "facts": facts}
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(record, stream, ensure_ascii=False, allow_nan=False, indent=2)
+        stream.write("\n")
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("question", nargs="?", default="", help="分析问题，恢复时可补充说明")
     parser.add_argument("--checkpoint", action="store_true", help="在本机明文保存可恢复的运行状态")
     parser.add_argument("--resume", help="使用原运行 ID 恢复已保存的任务")
-    parser.add_argument("--csv", type=Path, required=True, help="已授权的本地汇总表")
+    parser.add_argument("--csv", type=Path, required=True, help="已授权的本地 CSV")
+    parser.add_argument("--mode", choices=("conversion", "general"), default="conversion",
+                        help="默认分析转化率。general 允许模型对本次表格副本运行受限 Python")
+    parser.add_argument("--filter", action="append", default=[], metavar="列=值",
+                        help="仅 general，执行前锁定等值筛选范围，可重复指定不同列")
+    parser.add_argument("--sandbox", choices=("monty", "docker"), default="monty",
+                        help="通用模式使用的执行环境，Docker 需预先构建分析镜像")
     parser.add_argument("--session", help="在本地保存或继续同名会话，要求 CSV 内容一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
     parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
+    parser.add_argument("--evidence-out", type=Path, help="通用分析成功后新建 JSON 文件，按报告编号保存证据")
     parser.add_argument("--verification", choices=("hybrid", "rules"), default="hybrid",
                         help="默认先核对工具数据，再独立调用模型审查报告。rules 仅做规则核验")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
@@ -97,10 +115,33 @@ async def main() -> int:
     parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
     parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
     args = parser.parse_args()
+    if (args.filter or args.sandbox == "docker" or args.evidence_out) and args.mode != "general":
+        parser.error("--filter、--evidence-out 和 Docker 沙箱仅适用于 --mode general")
+    if args.evidence_out and (args.evidence_out.exists() or
+                              (args.trace and args.trace.resolve() == args.evidence_out.resolve())):
+        parser.error("证据文件必须是新路径，不能覆盖已有文件或追踪文件")
+    filters = {}
+    for condition in args.filter:
+        column, sep, value = condition.partition("=")
+        column = column.strip()
+        if not sep or not column or column in filters:
+            parser.error("--filter 需要不重复的 列=值")
+        filters[column] = value.strip()
     try:
         budget = Budget(max_turns=args.max_turns, max_calls=args.max_calls,
                         timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout)
-        table = load_table(args.csv)
+        hybrid = args.verification == "hybrid"
+        if args.mode == "general":
+            from app.tools.general import GENERAL_PROMPT, general_registry
+            from app.tools.tabular import load_csv
+
+            table = load_csv(args.csv, filters=filters)
+            registry = general_registry(table, semantic_review=hybrid, docker=args.sandbox == "docker")
+            prompt = GENERAL_PROMPT
+        else:
+            table = load_table(args.csv)
+            registry = data_registry(table, semantic_review=hybrid)
+            prompt = SYSTEM_PROMPT
         session = Session(args.session, table.version, SESSION_DB) if args.session is not None else None
         with args.trace.open("x", encoding="utf-8") if args.trace else nullcontext() as trace:
             def publish(event: Event) -> None:
@@ -109,10 +150,11 @@ async def main() -> int:
                 (json_line if args.jsonl else display)(event)
 
             async with ModelClient() as model:
-                registry = data_registry(table, semantic_review=args.verification == "hybrid")
                 directory = CHECKPOINT_DIR if args.checkpoint or args.resume else None
-                agent = Agent(model, registry, SYSTEM_PROMPT, budget, session=session, checkpoint_dir=directory)
+                agent = Agent(model, registry, prompt, budget, session=session, checkpoint_dir=directory)
                 result = await agent.run(args.question, on_event=publish, resume_id=args.resume)
+                if args.evidence_out and result.status == "completed":
+                    export_evidence(args.evidence_out, result, table.version)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
     return {"completed": 0, "needs_input": 2, "stopped": 3, "failed": 1}[result.status]
