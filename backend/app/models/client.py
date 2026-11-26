@@ -38,6 +38,10 @@ class ModelClient:
             raise ModelError(f"缺少配置项 {name}")
         return value.strip()
 
+    @property
+    def chat_model(self) -> str:
+        return self._get("LLM_MODEL")
+
     def _bridge_token(self) -> str:
         try:
             token = Path(self._get("LLM_API_KEY_FILE")).expanduser().read_text(
@@ -81,7 +85,7 @@ class ModelClient:
         self, messages: list[dict], *, tools: list[dict] | None = None,
         max_tokens: int | None = None, on_usage: UsageSink | None = None, json_output: bool = False,
     ) -> dict:
-        body = {"model": self._get("LLM_MODEL"), "messages": messages, "stream": False}
+        body = {"model": self.chat_model, "messages": messages, "stream": False}
         if tools:
             body["tools"] = tools
         if json_output:
