@@ -39,13 +39,28 @@
 - 同版本恢复时可以复用所需证据。重复确认读取已完成结果，不重复请求模型或追加会话。同一时间只允许一个进程推进任务。
 - 当前按单个 CSV 的内容指纹管理依赖。以后支持多表查询时，再按每项计算实际读取的源表分别判断失效范围。
 
-## 第四至第八阶段
+## 第四阶段 · 通用表格分析
 
-4. **通用数据分析**。增加表结构识别、受控查询与图表。接入高风险工具前加入允许、询问、拒绝三种策略。模型生成的 Python 代码只能在有资源限制、输入只读且默认断网的隔离环境中执行。加入错误修正与结果复算。
-5. **端到端演示**。用 FastAPI 提供任务接口和 SSE 进度，再用一个页面展示计划变化、待确认问题与结果证据。断线只续读事件，服务重启才涉及状态恢复。
+已提供[通用分析命令](../README.md#通用表格分析)。程序先锁定用户指定的筛选条件，再把常用统计交给 [aggregate_csv](../backend/app/tools/tabular.py)。模型用 [execute_python](../backend/app/tools/exploration.py) 分析筛选后的行，或按编号引用上一轮汇总。报告和可选的 JSON 文件记录计算来源，区分程序统计、根据脚本选组计算的占比和未经独立复算的探索结果。
+
+[订单与物流演示](../evals/check_general.py)在离线模式使用预设模型回复，覆盖报错修正、跨轮引用和自定义指标。[回归测试](../backend/tests/test_general.py)还覆盖筛选范围和中断恢复。默认执行环境为 Monty，可选 Docker 镜像提供 Pandas 和 NumPy。[模拟 Docker 客户端](../backend/tests/test_docker_sandbox.py)只验证进程调用与清理逻辑，需另用 `--sandbox docker` 验证真实容器。
+
+真实模型评测已接入 `--live`。前 N 名合计占比可由 [top_share](../backend/app/tools/shares.py) 根据已完成的分组汇总直接计算。订单验收检查选组及上游引用，物流验收逐项检查平均值和可识别的附加指标。两份样例分别判分。
+
+[十题评测](general-evaluation.md)已覆盖四份合成表、数值与引用核对、缺列、空值、零分母、需求澄清和故障恢复。它支持按题复跑，记录模型服务失败、工具重试、耗时和 Token。开发题已参与调试，后续应另留新题检验泛化能力。
+
+接入能写文件或访问外部系统的工具前，补充允许、询问、拒绝三种策略。
+
+## 第五至第八阶段
+
+5. **端到端演示**。已接入[本地工作台](../README.md#本地工作台)。参考 [OpenCode 提交与等待分离](https://github.com/anomalyco/opencode/blob/dev/packages/protocol/src/groups/session.ts#L402)和 [LangGraph 的事件续读协议](https://docs.langchain.com/langsmith/agent-server-api/thread-runs/join-run-stream)，在现有 Agent 外管理单进程后台任务。使用 [FastAPI 的 SSE 支持](https://fastapi.tiangolo.com/tutorial/server-sent-events/)推送进度。刷新页面只读 SQLite 事件，明确继续才恢复计算。[回归测试](../backend/tests/test_api.py)覆盖双订阅、取消、重启、模型错误和补充问题。
 6. **研究分支**。先从附件查指标口径，授权后再搜索公开资料，分别核验计算证据和方法出处。先验证单 Agent，再决定是否增加研究子 Agent。
 7. **上下文、MCP、Skill 与记忆**。根据长任务用量和耗时评测决定何时增加摘要压缩和大结果外置。将一个聚合工具接入 MCP，按需加载指标归因方法，按项目记录用户确认的业务口径。
 8. **评测与交付**。固定数据版本和调用预算，用未参与开发的样例比较固定计划和动态规划，记录正确率、重复执行次数、引用支持率、延迟与模型消耗。
+
+### 工作台的数据与会话
+
+参照 [Dify 的文件编号传递方式](https://github.com/langgenius/dify-docs/blob/main/en/api-reference/guides/workflow.mdx#L64)，[上传接口](../backend/app/api/datasets.py)把小型 CSV 存入本地 SQLite。浏览器用服务生成的编号选择原表，文件名只用于显示。命令行和网页共用[表格解析与列统计](../backend/app/tools/tabular.py)。[会话](../backend/app/memory/session.py)按数据指纹核对历史，追问沿用会话，单独分配运行编号和计算预算。见[上传与跨重启追问测试](../backend/tests/test_api.py)。
 
 ## 检索模型对照计划
 

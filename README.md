@@ -2,11 +2,106 @@
 
 为什么新老访客的转化率都提高了，整体转化率却从 8.4% 降到 4.6%？InsightAgent 读取本地汇总表，让对话模型按需选择分析工具。工具用 DuckDB 计算指标，模型根据返回结果继续调查或给出回答。
 
-**当前进度** 已实现基于 LangGraph 的单图调度、结构化任务规划、四个只读工具、补查与双层核验。可以[暂停并恢复原任务](#断点恢复)，或[开始同一会话的下一问](#会话追问)。支持[用量统计](#查看模型用量)和[执行追踪](#查看执行耗时)。当前支持本地转化率汇总表，通用分析、公开资料研究和前端仍在计划中。
+**当前进度** 默认模式对转化率汇总表做任务规划、补查和双层核验。[通用表格分析](#通用表格分析)支持不同表头的 CSV，常用指标由程序计算，自定义分析在沙箱里运行。报告会标明哪些结果未经独立复算。两种模式共用 LangGraph 调度、[断点恢复](#断点恢复)、[会话追问](#会话追问)、[用量统计](#查看模型用量)和[执行追踪](#查看执行耗时)。[本地工作台](#本地工作台)可演示后台执行、实时进度、澄清和证据回放。公开资料研究仍在计划中。
 
 [运行时设计与面试问题](docs/runtime-v1.md) · [第二阶段源码审查](docs/runtime-audit.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
 
-## 运行分析
+## 本地工作台
+
+在仓库根目录运行以下命令，保留终端并打开 [InsightAgent 工作台](http://127.0.0.1:8000/)。
+
+前端是 Vue 3 + Vite 应用，源码在 `frontend/src/`，构建产物输出到 `frontend/dist/`，由同一个 Python 服务提供。仓库已包含构建产物，直接启动即可；修改前端后重新构建一次。
+
+```powershell
+# 可选：修改 frontend/src/ 后重新构建（需要 Node.js 20+）
+Set-Location frontend
+npm ci
+npm run build
+
+Set-Location ../backend
+uv run --locked python -X utf8 -m app.api
+```
+
+前端开发时也可以 `npm run dev` 另起 5173 端口，`/api` 会代理到本机 8000 的 Python 服务；生产路径仍然是上面的单服务方式。
+
+1. **离线体验**　在问题框左下角选择“离线演示”，点击“开始分析”。该模式固定问题和工具调用顺序，使用真实访客表、DuckDB 和规则核验，不调用模型。观察计划发现趋势反转后加入贡献分解，展开证据核对组内 +1.0 和结构 −4.8 个百分点。
+2. **上传与预览**　点击“上传 CSV”，选择有权处理的 UTF-8 表格。工作台显示前 6 行，按全表统计每列的数据类型和空值数。只上传和预览不会请求模型。同名文件会得到不同编号，刷新后可在“我的数据表”中重新选择。
+3. **分析与追问**　配置[模型服务](#模型服务)后，选择已上传的表或五份内置样例之一。上传表统一走通用分析。可用 [orders.csv](examples/orders.csv) 试问“只看已支付订单，按单价乘以数量求销售额合计，一共是多少？”，得到 444 后在报告下追问“那只看华南呢？”，应得到 93。可用“上一轮”和“查看下一轮”逐轮核对筛选条件和证据。
+4. **验证断线**　分析中刷新页面，或把当前地址复制到另一个标签页。两个页面应显示相同的任务编号和报告。关闭页面后任务继续运行，通过“最近任务”可以重看。点击“停止分析”才会主动取消，已发出的模型请求可能仍会计费。
+5. **继续计算**　等待澄清时填写补充说明。服务中断或模型请求失败时，先恢复服务，再点击“继续分析”。原预算继续生效。未保存到检查点的请求可能重发。若连初始检查点都未写入，需要新建分析。
+
+**文件限制**　单表最多 1 MiB、40 列、10,000 行和 100,000 个数据单元格。表头不可重名或留空。开始分析后，问题、相关历史、字段信息和计算结果会发给配置的模型服务。分组字段或计算结果可能包含原表中的值。涉及敏感数据时先脱敏。
+
+**存储与移除**　工作台限本机单进程使用，没有多用户隔离。原表、问答、进度、报告、证据和检查点以明文保存在仓库的 `.insightagent/web/`，关掉页面不会清除。近期列表显示最近 30 项。选择“移除原表”只删除工作台中上传的 CSV 副本，保留历史问答、报告和检查点，原有任务只可回放。运行中的任务需要先停止或等待完成。请勿转发端口或公开部署。
+
+### 任务接口
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/datasets` | 返回内置样例和已上传文件的清单。上传表的内容只在单独读取时返回 |
+| `POST /api/datasets` | 请求体为原始 UTF-8 CSV，设置 `Content-Type: text/csv` 和经过 URL 编码的 `X-File-Name`，返回 201、数据编号、预览和列统计 |
+| `GET /api/datasets/{id}` 和 `DELETE /api/datasets/{id}` | 读取上传表的预览和统计，或移除本机上传副本 |
+| `POST /api/runs` | 提交 `{"dataset":"segments","question":"只查 7 月整体转化率"}`，返回 202 和服务分配的 `run_id` |
+| `GET /api/runs` 和 `GET /api/runs/{run_id}` | 查询最近任务或单个任务状态及最新序号 |
+| `GET /api/runs/{run_id}/events?after=3` | 从第 4 条开始回放并实时订阅。省略游标时从头读，重连请求的 `Last-Event-ID` 优先。超出最新序号返回 409 |
+| `POST /api/runs/{run_id}/cancel` | 停止当前执行，重复取消返回当前状态 |
+| `POST /api/runs/{run_id}/resume` | 等待补充时发送 `{"supplement":"只查 7 月整体"}`，服务中断或模型请求失败后发送 `{}` |
+| `POST /api/runs/{run_id}/followup` | 对最近一份已完成的在线报告发送 `{"question":"那只看华南呢？"}`，由服务端沿用原表和会话，返回新的任务编号 |
+
+新建分析使用独立会话。追问最多载入最近 4 轮成功问答，受 6,000 字符的历史预算限制，每轮重新计算证据。同一轮已有后续任务时，重复追问返回 409。补充说明与失败重试沿用原任务编号和预算。离线演示仅运行预设问题。
+
+[后台管理器](backend/app/api/runs.py)把事件和状态一起写入 `runs.sqlite3`。每个订阅者用独立序号读取，不重新进入 Agent。终态事件携带报告或错误信息，成功时附计算证据。一次回放可能经过历史暂停点，浏览器等到单独的 SSE `end` 通知才关闭连接。[计算检查点](backend/app/runtime/checkpoint.py)单独保存在 `web/checkpoints/`，只有明确继续时才加载。见[接口与断线测试](backend/tests/test_api.py)。
+
+## 通用表格分析
+
+从仓库根目录开始，先跑两份离线样例。无需模型凭据，首次同步依赖可能联网。
+
+```powershell
+Set-Location backend
+uv run --locked python -X utf8 ../evals/check_general.py
+```
+
+[演示脚本](evals/check_general.py)预设了模型的工具调用和审查意见，实际执行筛选、计算、报错重试和报告生成。它检验程序能否正确处理这些步骤，无法衡量模型自主规划和纠错的成功率。
+
+要评估模型在多种任务中的表现，使用[十题评测](docs/general-evaluation.md)。它分别核对主指标、证据来源、异常澄清和出错后的改写，支持重复运行并导出 JSON。
+
+| 样例 | 执行过程 | 可以核对的结果 |
+|---|---|---|
+| [订单](examples/orders.csv) | 锁定已支付的 6 行，按区域汇总单价与数量的乘积。脚本先用错列名，收到错误提示后改用汇总值选出前两名 | 华北 181、华东 170、华南 93。程序按选中的组计算 351 ÷ 444 = 79.05% |
+| [物流](examples/delivery.csv) | 取 5 条已签收记录，逐单计算逾期小时数，未逾期计零并保留在分母里 | (3 + 0 + 2 + 4 + 0) ÷ 5 = 1.8 小时。验收脚本核对已知答案，运行时标为“未独立复算” |
+
+**接入真实模型**　在 `backend` 目录按[模型服务](#模型服务)配置桥接后执行以下命令，均会消耗模型额度。第一条分别检查两份样例，任何一份未通过都会返回非零退出码。第二条运行一次自定义提问并导出证据。
+
+```powershell
+uv run --locked python -X utf8 ../evals/check_general.py --live
+uv run --locked python -X utf8 -m app --mode general --csv ../examples/orders.csv --filter '状态=已支付' --evidence-out orders.evidence.json "按区域汇总销售额（单价乘数量），再算前两名的合计占比"
+```
+
+**数据范围**　只有 `--mode general` 启用通用分析。对不能遗漏的条件，使用 `--filter 列=值` 固定范围，多列取交集。程序在工具运行前筛选，模型只能进一步缩小范围。仅在提问中描述条件时，仍依赖模型理解。恢复任务时沿用原来的模式、固定筛选、沙箱和核验配置。
+
+**报告怎么读**　[通用工具](backend/app/tools/general.py)参考了 [Data Formulator 的分析工具](https://github.com/microsoft/data-formulator/blob/5477f0e236426dc8f74a498ec400414fba7fbc0f/py-src/data_formulator/analyst/tools.py#L20)和[派生数据记录](https://github.com/microsoft/data-formulator/blob/5477f0e236426dc8f74a498ec400414fba7fbc0f/py-src/data_formulator/datalake/workspace_metadata.py#L605)。本项目用当前任务的证据编号串联计算步骤，沙箱每次都从空白会话开始。
+
+- `profile_csv` 提供行数、表头、推断类型、空值数和已固定的筛选范围。
+- [`aggregate_csv`](backend/app/tools/tabular.py) 直接计算行数、非空去重数、求和、均值、最小值、最大值、中位数、逐行乘积求和及两列合计之比。支持按一列分组，最多 30 组。比率以小数表示，空值和无效数字不会自动补零。
+- [`top_share`](backend/app/tools/shares.py) 接收上一轮分组证据的 `source_id` 和排名数量 `top_n`。程序按数值从高到低选组，数值并列时按组名升序取足 N 组。支持按组求和、乘积求和和计数，要求各组非负且总和大于零。分组不足时会提示模型核对口径。
+- [`execute_python`](backend/app/tools/exploration.py) 默认读取筛选后的 `rows`，单元格均为字符串。也可在下一轮用 `source_id` 引用已完成的汇总，此时每行只有组名 `group` 与数值 `value`。脚本可返回数字或最多 30 项的数值字典，程序只检查格式和数值范围。
+- 自定义选组脚本可返回 `selected_groups`。程序检查组名存在且不重复，并根据原汇总计算占比。对识别出的单个前 N 名合计占比请求，程序还会检查排名、拦截脚本直接给出的百分比，并在缺少选组证据时要求补算。识别规则只覆盖部分问法，不能保证理解所有复合问题。默认 `hybrid` 会另请模型审查筛选和指标口径，仍可能误判。`--verification rules` 跳过这次审查。
+- `--evidence-out` 在任务成功后新建 JSON 文件，不覆盖已有文件。按报告中的编号查看 `facts`，其中 `data.check` 的 `aggregate`、`selection`、`structure_only` 分别表示程序统计、按选组计算、仅检查输出结构。`source_id` 指向上游汇总。
+
+**两种执行环境**　默认 [Monty](backend/app/tools/sandbox.py) 使用独立进程，不提供宿主目录、网络、宿主函数或第三方包。每次计算限时 1 秒，会话分配上限 32 MiB，递归深度上限 64，打印最多 1 KiB。
+
+如需 Pandas 和 NumPy，可在本机启用 Linux 容器后，在 `backend` 目录构建[分析镜像](backend/sandbox/Dockerfile)，再跑离线验收。正常提问时也可加 `--sandbox docker`。
+
+```powershell
+docker build -t insightagent-analysis:1 ./sandbox
+uv run --locked python -X utf8 ../evals/check_general.py --sandbox docker
+```
+
+[容器执行器](backend/app/tools/docker_sandbox.py)通过标准输入传入代码和本次数据副本，禁用网络，不挂载宿主目录，使用非特权用户和只读根文件系统。限制为 1 个 CPU、384 MiB 内存、32 个进程、8 秒运行时间和 16 KiB 输出。镜像缺失或启动失败时直接报错，不自动拉取镜像或改用宿主 Python。
+
+**数据注意事项**　只使用有权分析的小型 UTF-8 CSV，最多 1 MiB、10000 行、40 列及 10 万个数据单元格，读取时去掉首尾空白。表头、筛选值、分组标签和脚本返回的内容可能发给模型并出现在导出文件中。请先脱敏。检查点还会明文保存模型生成的代码、工具参数和结果。
+
+## 转化率分析
 
 在仓库根目录打开 PowerShell。首次使用请按下方“模型服务”配置本机桥接，再执行以下命令。选择任意一条提问即可，每次都启动独立任务。
 
@@ -106,11 +201,15 @@ uv run --locked python -X utf8 -m app --session 经营分析 --csv ../examples/s
 Set-Location backend
 uv sync --locked
 uv run --locked python -X utf8 -m unittest discover -s tests -v
+uv run --locked python -X utf8 ../evals/check_general.py
+uv run --locked python -X utf8 ../evals/benchmark_general.py
 uv run --locked python -X utf8 ../evals/check_examples.py
 uv run --locked python -X utf8 ../evals/audit_runtime.py
 ```
 
-测试直接调用 DuckDB 分析模块。[独立复算脚本](evals/check_examples.py)使用 Python 标准库计算参考答案，供核对聚合与分解结果。以上验证不涉及在线模型。
+转化率测试直接调用 DuckDB 分析模块。[独立复算脚本](evals/check_examples.py)使用 Python 标准库计算参考答案，供核对聚合与分解结果。以上验证不涉及在线模型。
+
+[通用分析验收](evals/check_general.py)按证据编号追溯销售额的分组、分子和分母，允许额外返回正确的总体销售额。物流样例要求给出五单平均逾期小时数，可以附加已签收单数、逾期单数或总逾期小时数。每项都要符合样例的已知答案。遇到无法识别的指标，脚本会提示核对，避免只凭某个数字相同就判为通过。
 
 | 样例 | 核验目标 |
 |---|---|
@@ -128,9 +227,10 @@ uv run --locked python -X utf8 ../evals/audit_runtime.py
 | [backend/tests](backend/tests) | 后端回归测试 |
 | [backend/app/models](backend/app/models) | 对话、工具调用请求、向量生成和重排序，以及可选的连通性检查 |
 | [backend/app/planner](backend/app/planner) | 解析和校验结构化任务范围 |
-| [backend/app](backend/app) 中的其余包 | 已预留 API、MCP、研究和检索位置 |
+| [backend/app/api](backend/app/api) 和 [frontend](frontend) | 单进程任务管理、实时订阅、任务回放和本地演示页 |
+| [backend/app](backend/app) 中的其余包 | 已预留 MCP、研究和检索位置 |
 | [examples](examples) 与 [evals](evals) | 合成输入和独立复算，避免将参考答案传给模型 |
-| [frontend](frontend) 与 [skills](skills) | 预留的界面和任务技能目录 |
+| [skills](skills) | 预留的任务技能目录 |
 | [docs](docs) | 架构和开发计划 |
 
 ## 模型服务
