@@ -1,14 +1,25 @@
 """离线运行真实调度图、SQLite 和 HTTP 接口，只替换模型回复。"""
+
 import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote
+
+import httpx
+
 from app.api.runs import RunManager
+from app.api.server import create_app
+from app.models.client import ModelClient, ModelError
 from app.runtime.agent import Agent
 from app.tools.general import GENERAL_PROMPT, general_registry
 from app.tools.tabular import load_csv
+from tests.goals import goal
+from tests.test_checkpoint import APPROVE
 from tests.test_general import COMPUTE, END, ORDERS, PROFILE
+from tests.test_semantic import DRAFT, RATE, request
 
 
 class BackgroundTests(unittest.IsolatedAsyncioTestCase):
@@ -96,3 +107,183 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
             rest = [e async for e in self.runs.subscribe(key, run["last_seq"])]
             self.assertEqual(rest[0].seq, run["last_seq"] + 1)
             self.assertEqual(rest[-1].kind, "run.completed")
+
+
+class ApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.chat = self.enterContext(patch.object(ModelClient, "chat", new_callable=AsyncMock))
+        self.addAsyncCleanup(self.shutdown)
+        await self.connect()
+
+    async def connect(self):
+        app = create_app(self.directory)
+        self.lifespan = app.router.lifespan_context(app)
+        await self.lifespan.__aenter__()
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000")
+
+    async def shutdown(self):
+        await self.client.aclose()
+        await self.lifespan.__aexit__(None, None, None)
+
+    async def upload(self, raw, name="月报.csv", mime="text/csv"):
+        return await self.client.post("/api/datasets", content=raw, headers={
+            "X-File-Name": quote(name), "Content-Type": mime,
+        })
+
+    async def test_preview_uses_whole_table_and_survives_restart(self):
+        raw = "区域,金额,备注\n" + "华北,12,\n" * 6 + "华南,未确认,已复核\n"
+        response = await self.upload(raw.encode("utf-8-sig"))
+        self.assertEqual(response.status_code, 201)
+        first = response.json()
+        self.assertEqual((first["file"], first["count"], len(first["rows"])), ("月报.csv", 7, 6))
+        self.assertEqual(first["profile"]["金额"]["kind"], "text")
+        self.assertEqual(first["profile"]["备注"]["empty"], 6)
+        second = (await self.upload(b"qty\n4")).json()
+        self.assertNotEqual(first["id"], second["id"])
+        await self.shutdown()
+        await self.connect()
+        listing = (await self.client.get("/api/datasets")).json()
+        self.assertNotIn("rows", next(item for item in listing if item["id"] == first["id"]))
+        self.assertEqual((await self.client.get("/api/datasets/" + first["id"])).json(), first)
+        self.assertEqual((await self.client.get("/api/datasets/" + second["id"])).json(), second)
+        self.chat.assert_not_awaited()
+
+    async def test_invalid_uploads_never_registered(self):
+        for raw, name, status in [
+            (b"a\n1", "../bad.csv", 422), (b"x\ny", "bad.txt", 422), (b"x\n\xff", "bad.csv", 422),
+            (b"x\n\0", "bad.csv", 422), (b"a,a\n1,2", "bad.csv", 422), (b"a,b\n1", "bad.csv", 422),
+            (b"x\n" + b"1\n" * 10001, "bad.csv", 422), (b"x" * 1048577, "bad.csv", 413),
+        ]:
+            with self.subTest(name=name, size=len(raw)):
+                self.assertEqual((await self.upload(raw, name)).status_code, status)
+        self.assertEqual((await self.upload(b"a\n1", mime="text/plain")).status_code, 415)
+        self.assertFalse(any(d.get("uploaded") for d in (await self.client.get("/api/datasets")).json()))
+        self.chat.assert_not_awaited()
+
+    async def test_upload_followup_recomputes_and_keeps_context_across_restart(self):
+        first = (await self.upload("区域,金额\n甲,10\n乙,20\n".encode())).json()
+        other = (await self.upload("区域,金额\n甲,100\n乙,200\n".encode())).json()
+        total = request("aggregate_csv", column="金额", operation="sum")
+        east = request("aggregate_csv", column="金额", operation="sum", filters={"区域": "乙"})
+        self.chat.side_effect = [total, END, APPROVE, east, END, APPROVE, total, END, APPROVE]
+        start = await self.client.post("/api/runs", json={"dataset": first["id"], "question": "总金额"})
+        path = "/api/runs/" + start.json()["run_id"]
+        events, parent = await self.stream(path)
+        self.assertEqual(parent["status"], "completed")
+        self.assertIn("30", events[-1]["data"]["answer"])
+        await self.shutdown()
+        await self.connect()
+        url = path + "/followup"
+        body = {"question": "只看乙呢"}
+        self.assertEqual((await self.client.post(url, json=body | {"dataset": other["id"]})).status_code, 422)
+        next_run = await self.client.post(url, json=body)
+        self.assertEqual(next_run.status_code, 202)
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 409)
+        tail, child = await self.stream("/api/runs/" + next_run.json()["run_id"])
+        self.assertEqual(child["parent_id"], parent["run_id"])
+        self.assertEqual(child["session_id"], parent["session_id"])
+        self.assertEqual((await self.client.get(path)).json()["next_id"], child["run_id"])
+        self.assertNotEqual(child["run_id"], parent["run_id"])
+        self.assertEqual(tail[-1]["data"]["evidence"][0]["data"]["values"], {"总体": 20})
+        self.assertEqual(tail[-1]["data"]["calls"], 1)
+        prompt = self.chat.await_args_list[3].args[0]
+        self.assertEqual([m["content"] for m in prompt[1:]], ["总金额", events[-1]["data"]["answer"], "只看乙呢"])
+        separate = await self.client.post("/api/runs", json={"dataset": other["id"], "question": "总金额"})
+        result, run = await self.stream("/api/runs/" + separate.json()["run_id"])
+        self.assertNotEqual(run["session_id"], parent["session_id"])
+        self.assertEqual(len(self.chat.await_args_list[6].args[0]), 2)
+        self.assertIn("300", result[-1]["data"]["answer"])
+        self.assertEqual((await self.client.delete("/api/datasets/" + first["id"])).status_code, 204)
+        self.assertEqual((await self.client.get("/api/datasets/" + first["id"])).status_code, 404)
+        self.assertEqual((await self.stream(path))[0], events)
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 404)
+        self.assertEqual(self.chat.await_count, 9)
+
+    async def submit(self):
+        response = await self.client.post("/api/runs", json={"dataset": "segments", "question": "七月转化率"})
+        self.assertEqual(response.status_code, 202)
+        return "/api/runs/" + response.json()["run_id"]
+
+    async def stream(self, path, **kwargs):
+        async with asyncio.timeout(8):
+            response = await self.client.get(path + "/events", **kwargs)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+        self.assertIn("event: end", response.text)
+        self.assertNotIn("内部推理", response.text)
+        self.assertNotIn("私有调用", response.text)
+        frames = [json.loads(s[6:]) for s in response.text.splitlines() if s.startswith("data: ")]
+        ids = [int(s[4:]) for s in response.text.splitlines() if s.startswith("id: ")]
+        self.assertEqual(ids, [e["seq"] for e in frames[:-1]])
+        return frames[:-1], frames[-1]
+
+    async def test_sse_cursors_and_completed_result(self):
+        self.chat.side_effect = [goal(), RATE, DRAFT, APPROVE]
+        path = await self.submit()
+        events, run = await self.stream(path)
+        self.assertEqual(run["status"], "completed")
+        self.assertIn("4.6%", events[-1]["data"]["answer"])
+        self.assertEqual(run, (await self.client.get(path)).json())
+        self.assertEqual((await self.client.get("/api/runs")).json(), [run])
+        partial, _ = await self.stream(path, params={"after": 2})
+        self.assertEqual(partial, events[2:])
+        tail, _ = await self.stream(path, params={"after": 1}, headers={"Last-Event-ID": "4"})
+        self.assertEqual(tail, events[4:])
+        self.assertEqual((await self.client.get(path + "/events?after=9999")).status_code, 409)
+        self.assertEqual((await self.client.post(path + "/cancel")).json(), run)
+        self.assertEqual((await self.client.post(path + "/resume", json={})).status_code, 409)
+        self.assertEqual(self.chat.await_count, 4)
+
+    async def test_needs_input_and_continue(self):
+        self.chat.side_effect = [goal("clarify", []), goal(), RATE, DRAFT, APPROVE]
+        path = await self.submit()
+        head, before = await self.stream(path)
+        self.assertEqual(before["status"], "needs_input")
+        self.assertEqual((await self.client.post(path + "/resume", json={})).status_code, 409)
+        response = await self.client.post(path + "/resume", json={"supplement": "确认是七月整体"})
+        self.assertEqual(response.status_code, 202)
+        all_events, after = await self.stream(path)
+        self.assertEqual(all_events[:len(head)], head)
+        self.assertEqual(before["run_id"], after["run_id"])
+        self.assertEqual(after["status"], "completed")
+
+    async def test_failed_model_needs_explicit_retry_and_keeps_budget(self):
+        self.chat.side_effect = [goal(), ModelError("服务暂不可用"), RATE, DRAFT, APPROVE]
+        path = await self.submit()
+        events, failed = await self.stream(path)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(events[-1]["data"]["reason"], "model_error")
+        self.assertEqual((await self.stream(path))[0], events)
+        self.assertEqual(self.chat.await_count, 2)
+        self.assertEqual((await self.client.post(path + "/resume", json={})).status_code, 202)
+        rest, completed = await self.stream(path, params={"after": failed["last_seq"]})
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(rest[-1]["data"]["turns"], 5)
+        self.assertEqual(self.chat.await_count, 5)
+
+    async def test_offline_demo_uses_fixed_question_and_real_tools(self):
+        samples = (await self.client.get("/api/datasets")).json()
+        demo = next(r for r in samples if r["id"] == "demo")
+        self.assertEqual(demo["file"], "segments.csv")
+        invalid = await self.client.post("/api/runs", json={"dataset": "demo", "question": "其他问题"})
+        self.assertEqual(invalid.status_code, 422)
+        result = await self.client.post("/api/runs", json={"dataset": "demo", "question": demo["question"]})
+        events, run = await self.stream("/api/runs/" + result.json()["run_id"])
+        self.assertEqual(run["status"], "completed")
+        self.assertIn("plan.revised", [e["kind"] for e in events])
+        self.assertEqual(events[-1]["data"]["evidence"][-1]["data"]["mix_pp"], -4.8)
+        self.chat.assert_not_awaited()
+
+    async def test_reject_unknown_ids_paths_and_cross_origin(self):
+        path = "/api/runs/unknown"
+        for url in [path, path + "/events"]:
+            self.assertEqual((await self.client.get(url)).status_code, 404)
+        for dataset, question in [("../../.env", "测试"), ("orders", "  ")]:
+            response = await self.client.post("/api/runs", json={"dataset": dataset, "question": question})
+            self.assertEqual(response.status_code, 422)
+        for header in [{"Origin": "https://example.org"}, {"Host": "example.org"}]:
+            response = await self.client.post("/api/runs", headers=header,
+                                              json={"dataset": "orders", "question": "测试"})
+            self.assertEqual(response.status_code, 403)
+        self.chat.assert_not_awaited()
