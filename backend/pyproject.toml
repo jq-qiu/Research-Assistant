@@ -9,5 +9,6 @@ dependencies = [
     "langgraph",
     "langgraph-checkpoint-sqlite",
     "pydantic>=2.14.4",
+    "pydantic-monty>=1.7.0",
     "python-dotenv>=1.2.4",
 ]
