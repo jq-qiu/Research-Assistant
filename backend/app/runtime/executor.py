@@ -2,12 +2,12 @@
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 
 from pydantic import ValidationError
 
-from app.tools.base import NeedsInput, Output, ToolError
+from app.tools.base import EvidenceContext, MissingEvidence, NeedsInput, Output, ToolError
 from app.tools.registry import ToolRegistry
 
 from .budget import Budget
@@ -39,6 +39,8 @@ class CallHistory:
 async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
                         policy: Policy, budget: Budget, history: CallHistory) -> list[Receipt] | None:
     slots = asyncio.Semaphore(budget.max_parallel)
+    referenceable = any(tool.uses_evidence for tool in registry)
+    context = EvidenceContext(state.question, tuple(state.evidence))
 
     async def execute(call: Call, index: int, key: Fingerprint) -> Receipt:
         identity = {"name": call.name, "call_id": call.id}
@@ -60,7 +62,7 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
         try:
             arguments = tool.parameters.model_validate_json(call.arguments)
         except ValidationError:
-            return reject("invalid_arguments", "参数不符合工具定义，请核对字段名、类型和月份格式")
+            return reject("invalid_arguments", "参数不符合工具定义，请核对字段名、类型和取值范围")
 
         queued = monotonic()
         async with slots:
@@ -69,16 +71,23 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
             started = monotonic()
             try:
                 async with asyncio.timeout(budget.tool_timeout):
-                    output: Output = await tool.handler(arguments)
-                content = json.dumps({"ok": True, "summary": output.summary, "data": output.data},
-                                     ensure_ascii=False, allow_nan=False)
+                    # 依赖只能指向已提交批次的证据，不能读取并发任务的半成品。
+                    output: Output = (await tool.handler(arguments, context)
+                                      if tool.uses_evidence else await tool.handler(arguments))
+                reply = {"ok": True, "summary": output.summary, "data": output.data}
+                if referenceable and tool.evidence:
+                    # 为本批次可能出现的最长编号预留空间，避免添加引用后超出预算。
+                    reply["evidence_id"] = len(state.evidence) + len(calls)
+                content = json.dumps(reply, ensure_ascii=False, allow_nan=False)
                 if len(content) > budget.max_result_chars:
-                    return reject("result_limit", "结果过大，请缩小月份范围")
+                    return reject("result_limit", "结果过大，请缩小查询范围")
             except asyncio.CancelledError:
                 state.emit("tool.cancelled", **trace, duration_ms=duration())
                 raise
             except NeedsInput as exc:
                 return reject("needs_input", str(exc))
+            except MissingEvidence as exc:
+                return reject("missing_evidence", str(exc), retryable=True)
             except ToolError as exc:
                 return reject("bad_request", str(exc))
             except TimeoutError:
@@ -111,6 +120,7 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
 
     results = []
     seen = dict(history.finished)
+    evidence_id = len(state.evidence)
     for i, (call, key) in enumerate(zip(calls, keys, strict=True), 1):
         if key in seen:
             cached = seen[key]
@@ -118,6 +128,12 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
             results.append(Receipt(cached.content, error=cached.error))
             continue
         receipt = pending[key].result()
+        if referenceable and receipt.evidence is not None:
+            # 批次结束后按请求顺序编号。缓存命中沿用原编号，不新增证据。
+            evidence_id += 1
+            payload = json.loads(receipt.content)
+            payload["evidence_id"] = evidence_id
+            receipt = replace(receipt, content=json.dumps(payload, ensure_ascii=False))
         results.append(receipt)
         seen[key] = receipt
         # 某个步骤的暂时禁用不应阻断前置任务完成后的合法请求。

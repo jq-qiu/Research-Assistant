@@ -19,6 +19,10 @@ class ToolError(Exception):
     """可由模型修正的业务参数错误，只携带安全提示。"""
 
 
+class MissingEvidence(ToolError):
+    """依赖的结果可能在下个批次就绪，不应把本次拒绝永久缓存。"""
+
+
 @dataclass(frozen=True)
 class Output:
     summary: str
@@ -26,15 +30,24 @@ class Output:
 
 
 @dataclass(frozen=True)
+class EvidenceContext:
+    """限于当前问题和上一批已提交的结果，不向工具开放可变运行状态。"""
+
+    question: str
+    evidence: tuple[dict, ...]
+
+
+@dataclass(frozen=True)
 class Tool[T: Arguments]:
     name: str
     description: str
     parameters: type[T]
-    handler: Callable[[T], Awaitable[Output]]
+    handler: Callable[[T], Awaitable[Output]] | Callable[[T, EvidenceContext], Awaitable[Output]]
     read_only: bool = True
     evidence: bool = True
     # 同步任务转入线程后，协程超时不代表后台任务已结束。
     retry_on_timeout: bool = True
+    uses_evidence: bool = False
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.name):

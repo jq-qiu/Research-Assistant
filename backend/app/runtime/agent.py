@@ -93,7 +93,7 @@ class Agent:
                 write.result()
         except MissingHistory:
             result = state.result("needs_input", "history_limit",
-                                  "上轮问答过长，无法确认追问范围。请另开会话并明确月份和指标。")
+                                  "上轮问答过长，无法确认追问范围。请另开会话并明确筛选条件和指标。")
         except TimeoutError:
             result = state.result("stopped", "deadline", "运行超出总时间预算。")
         except ModelError as exc:

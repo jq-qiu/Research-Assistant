@@ -90,6 +90,7 @@ class RunGraph:
 
     def snapshot(self) -> dict:
         return dict(snapshot(self.state, self.calls), dataset=self.registry.dataset_version,
+                    locked_filters=self.registry.locked_filters,
                     budget=asdict(self.budget), review=bool(self.registry.reviewer), tools=self.schemas)
 
     def compile(self, saver):
@@ -125,6 +126,11 @@ class RunGraph:
             self.state.evidence.clear()
             p.history = []
             p.scope = {}
+        elif supplement["text"] and not self.registry.planner:
+            # 无范围规划器时无法判断旧指标是否仍属于新问题，补充后重新取证。
+            self.state.emit("evidence.invalidated", code="question_changed", count=len(self.state.evidence))
+            self.calls = CallHistory()
+            self.state.evidence.clear()
         p.supplement = supplement["text"]
         if p.supplement:
             # 旧问题是澄清上下文，不能再当作本次指令中的硬约束。
@@ -201,6 +207,9 @@ class RunGraph:
                 if candidate.answer:
                     self.state.emit("evidence.reused", count=len(self.state.evidence))
                     return "verify"
+        else:
+            # 没有独立规划器时，规则核验仍需知道本轮问题，不能只看到工具产出的数字。
+            p.scope = {"question": p.question}
         return "decide"
 
     async def decide(self) -> str:
@@ -323,6 +332,8 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry, polic
             raise CheckpointError("该运行没有可恢复的检查点。")
         if saved["review"] != bool(registry.reviewer) or saved["tools"] != runner.schemas:
             raise CheckpointError("工具权限或核验配置与原任务不一致。")
+        if saved.get("locked_filters") != registry.locked_filters:
+            raise CheckpointError("固定筛选条件与原任务不一致，请沿用原来的 --filter 或新建运行。")
         supplement = state.question.strip()
         restore(state, runner.calls, saved)
         state.question = values["question"]
