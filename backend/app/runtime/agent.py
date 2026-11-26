@@ -31,15 +31,17 @@ class Agent:
     checkpoint_dir: Path | None = None
 
     async def run(self, question: str = "", *, on_event: EventSink | None = None,
-                  resume_id: str | None = None) -> RunResult:
+                  resume_id: str | None = None, run_id: str | None = None) -> RunResult:
+        # 后台调度器可以预先分配运行编号，在模型启动前将其返回给调用者。
+        if run_id is not None and (resume_id is not None or not re.fullmatch("[a-f0-9]{32}", run_id)):
+            raise ValueError("新任务需要独立且有效的运行 ID")
         if resume_id is not None and (not self.checkpoint_dir or not re.fullmatch("[a-f0-9]{32}", resume_id)):
             raise ValueError("恢复任务需要检查点目录及有效的运行 ID")
         if resume_id is None and not question.strip():
             raise ValueError("请输入分析问题")
         state = State([{"role": "system", "content": self.system_prompt}], on_event or (lambda _: None))
         state.question = question
-        if resume_id:
-            state.run_id = resume_id
+        state.run_id = resume_id or run_id or state.run_id
         try:
             async with open_checkpoint(self.checkpoint_dir, state.run_id, bool(resume_id)) as saver:
                 with account_for_run(self.checkpoint_dir, state, bool(resume_id)):

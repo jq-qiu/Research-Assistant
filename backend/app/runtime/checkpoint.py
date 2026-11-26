@@ -35,6 +35,8 @@ async def open_checkpoint(directory: Path | None, run_id: str, resume: bool):
                 guard.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError:
                 raise CheckpointError("该任务正在其他进程中恢复，请稍后重试。") from None
+            if not resume and path.exists():
+                raise CheckpointError("该运行 ID 已有检查点，请使用恢复操作。")
             async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
                 yield saver
     except (sqlite3.Error, OSError):
