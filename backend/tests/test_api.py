@@ -263,6 +263,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.chat.await_count, 5)
 
     async def test_offline_demo_uses_fixed_question_and_real_tools(self):
+        self.assertEqual((await self.client.get("/")).status_code, 200)
         samples = (await self.client.get("/api/datasets")).json()
         demo = next(r for r in samples if r["id"] == "demo")
         self.assertEqual(demo["file"], "segments.csv")
