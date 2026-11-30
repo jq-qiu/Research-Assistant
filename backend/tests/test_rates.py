@@ -27,7 +27,7 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
 
     def agent(self, lines, **changes):
         catalog = fixture(self.directory / "orders.db", orders="\n".join([SAMPLE["orders"].splitlines()[0], *lines]),
-                          customers="customer_id,customer_unique_id,customer_state\nx,u,SP\ny,v,RJ", **changes)
+                          customers="customer_id,customer_unique_id,customer_state\nx,u,SP\ny,v,RJ\nz,u,RJ", **changes)
         return Agent(self.model, olist_registry(catalog), PROMPT,
                      session=Session("比率", catalog.version, self.directory / "session.db"))
 
@@ -60,6 +60,32 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         evidence[1]["data"]["rows"][0][1] += 1
         scope = {**memory["goal"], "baseline": None}
         self.assertEqual(rates.verify(scope, evidence).code, "rate_mismatch")
+
+    async def test_repurchase_counts_buyers_only_once_at_exact_window_boundary(self):
+        agent = self.agent([
+            "a,x,delivered,2018-01-01 12:00:00,,",
+            "b,z,delivered,2018-04-01 12:00:00,,",
+            "c,y,delivered,2018-02-01 12:00:00,,",
+            "d,y,delivered,2018-02-01 12:00:00,,",
+            "e,y,delivered,2018-05-02 12:00:01,,",
+            "f,y,canceled,2018-02-05 12:00:00,,",
+            "g,z,delivered,2018-06-01 12:00:00,,",
+        ])
+        self.model.chat.side_effect = [goal("repurchase", "down"), APPROVED]
+        result = await agent.run("调查 2018 年 2 月首购买家 90 天复购率下降原因")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("1/1（100.000%）→ 0/1（0.000%）", result.answer)
+        self.assertIn(["SP", 1, 1, 0, 0], result.evidence[1]["data"]["rows"])
+        with self.assertRaises(NeedsInput):
+            await plan("为什么 2 月 30 天复购率下降", [], {}, AsyncMock(return_value=goal("repurchase")["content"]))
+
+    async def test_incomplete_repurchase_window_stops_before_breakdown(self):
+        agent = self.agent(["a,x,delivered,2018-06-01,,", "b,y,delivered,2018-07-01,,"])
+        self.model.chat.side_effect = [goal("repurchase", "down")]
+        result = await agent.run("调查 2018 年 7 月 90 天复购率为何下降")
+        self.assertEqual((result.status, result.calls), ("needs_input", 1))
+        self.assertIn("未覆盖完整观察期", result.answer)
+        self.assertEqual(agent.session.read(1), (0, [], {}))
 
     async def test_wrong_direction_and_unsupported_dimensions(self):
         self.model.chat.side_effect = [goal(direction="down"), APPROVED]

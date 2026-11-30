@@ -19,7 +19,33 @@ class Metric:
 
 
 BASKET = """CASE WHEN t.items=1 THEN '单件' WHEN t.items>1 THEN '多件' ELSE '件数未知' END"""
+
+
+def cohort(condition: str) -> str:
+    # 先在全部签收记录中找到每个买家的首单，再筛首购月份。并列首单按订单号选归属。
+    return f"""WITH history AS (
+        SELECT c.customer_unique_id AS buyer, o.order_id, c.customer_state, o.order_purchase_timestamp AS ts,
+               FIRST_VALUE(o.order_purchase_timestamp) OVER w AS first_ts, ROW_NUMBER() OVER w AS seq
+        FROM orders o JOIN customers c USING(customer_id) WHERE o.order_status='delivered'
+        WINDOW w AS (PARTITION BY c.customer_unique_id ORDER BY o.order_purchase_timestamp,o.order_id)
+    ), buyers AS (
+        SELECT buyer, substr(first_ts,1,7) AS m,
+               MAX(CASE WHEN seq=1 THEN customer_state END) AS region,
+               MAX(CASE WHEN seq=1 THEN order_id END) AS first_order,
+               MAX({condition}) AS hit
+        FROM history WHERE substr(first_ts,1,7) IN (SELECT month FROM periods)
+        GROUP BY buyer, substr(first_ts,1,7))
+    SELECT m, COALESCE(region,'未知州') AS regions, {BASKET} AS basket, hit
+    FROM buyers LEFT JOIN order_totals t ON t.order_id=first_order"""
+
+
+CUTOFF = "(SELECT date(MAX(order_purchase_timestamp)) FROM orders WHERE order_status='delivered')"
 METRICS = {
+    "repurchase": Metric(
+        "90 天复购率", "以首次已签收订单的下单月划分买家，首单后 90 天内再次下单且签收计为复购。"
+        "同一时刻的订单不计复购。按首单的买家州和件数分组。",
+        cohort("unixepoch(ts)>unixepoch(first_ts) AND unixepoch(ts)<=unixepoch(first_ts)+90*86400"),
+        f"date(p.month||'-01','+1 month','+90 days')<={CUTOFF}"),
     "late": Metric(
         "物流延迟率", "按下单月统计已签收且实际与预计送达日期齐全的订单，实际送达日晚于预计日计为延迟。",
         f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,

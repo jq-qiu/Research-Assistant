@@ -15,7 +15,7 @@ from .periods import MONTH, follow_periods, resolve_periods
 
 
 class Goal(Arguments):
-    mode: Literal["decline", "late", "sql", "clarify"]
+    mode: Literal["decline", "late", "repurchase", "sql", "clarify"]
     direction: Literal["up", "down"] | None = None
     target: str | None = Field(default=None, pattern=MONTH)
     baseline: str | None = Field(default=None, pattern=MONTH)
@@ -31,7 +31,7 @@ class Goal(Arguments):
 
 
 class SavedGoal(Goal):
-    mode: Literal["decline", "late"]
+    mode: Literal["decline", "late", "repurchase"]
     target: str = Field(pattern=MONTH)
     baseline: str = Field(pattern=MONTH)
     lag: int | None = Field(ge=1, le=99)
@@ -60,6 +60,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
 全站物流延迟率（按下单月，已签收且两日期完整，实际送达日晚于预计日）的变化原因用 late。
+首次已签收订单下单后 90 天内的复购率变化原因用 repurchase，按首购月划分。其他窗口或未指定窗口时不要猜测。
 比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
 例如 {"mode":"late","direction":"up","target":"08","baseline":null,"focus":[]}。
 两个时期必须为月份。target 为调查月份，baseline 为基准月份，未明确基准时填 null 表示上个月。
@@ -73,7 +74,7 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 
 
 def candidate(question: str) -> bool:
-    return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率", question, re.I)
+    return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率|复购率", question, re.I)
                 and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|分析.*[跌降升涨]|[跌降升涨].*分析", question))
 
 
@@ -106,4 +107,8 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
     if goal.mode == "clarify":
         raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
     goal.check()
+    if goal.mode == "repurchase":
+        windows = re.findall(r"([\d一二三四五六七八九十百]+)\s*[天日]", question)
+        if (not windows and previous.get("mode") != goal.mode) or set(windows) - {"90", "九十"}:
+            raise NeedsInput("请确认复购观察窗口，例如首购后 90 天内。")
     return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline)}
