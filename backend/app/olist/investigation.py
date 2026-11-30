@@ -15,7 +15,7 @@ from .periods import MONTH, explicit_months, follow_periods, resolve_periods
 
 
 class Goal(Arguments):
-    mode: Literal["decline", "late", "repurchase", "retention", "sql", "clarify"]
+    mode: Literal["decline", "late", "repurchase", "retention", "bad_review", "sql", "clarify"]
     direction: Literal["up", "down"] | None = None
     days: int | None = Field(default=None, ge=1, le=365)
     hypotheses: list[Factor] = Field(default_factory=list, max_length=4)
@@ -40,7 +40,7 @@ class Goal(Arguments):
 
 
 class SavedGoal(Goal):
-    mode: Literal["decline", "late", "repurchase", "retention"]
+    mode: Literal["decline", "late", "repurchase", "retention", "bad_review"]
     target: str = Field(pattern=MONTH)
     baseline: str = Field(pattern=MONTH)
     lag: int | None = Field(ge=1, le=99)
@@ -73,6 +73,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
 全站物流延迟率（按下单月，已签收且两日期完整，实际送达日晚于预计日）的变化原因用 late。
+差评率变化用 bad_review，按已签收且有有效评分的订单下单月统计，每单最低评分不超过 2 星算差评，其他评分口径交给 sql。
 首次已签收订单下单后 N 天内的复购率变化原因用 repurchase，按首购月划分。days 填用户指定的 1 到 365 整数天，未指定窗口不猜测。
 次月留存率变化原因用 retention，按首购月划分，留存指紧接的自然月仍下单且签收，其他留存定义交给 sql。
 比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
@@ -91,7 +92,7 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 
 
 def candidate(question: str) -> bool:
-    return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率|复购率|次月留存", question, re.I)
+    return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率|复购率|次月留存|差评(?:订单)?率", question, re.I)
                 and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|验证|检验|是否主要|是不是|分析.*[跌降升涨]|[跌降升涨].*分析", question))
 
 

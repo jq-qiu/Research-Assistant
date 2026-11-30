@@ -59,6 +59,16 @@ def metric_for(scope: dict) -> Metric:
 
 
 METRICS = {
+    "bad_review": Metric(
+        "差评订单率", "按下单月统计有有效评分的已签收订单。每单取最低评分，1 至 2 星计为差评。",
+        f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
+            {BASKET} AS basket, r.score<=2 AS hit
+            FROM orders o JOIN (
+                SELECT order_id, MIN(review_score) AS score FROM reviews
+                WHERE review_score BETWEEN 1 AND 5 GROUP BY order_id
+            ) r USING(order_id)
+            LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)
+            WHERE o.order_status='delivered'"""),
     "retention": Metric(
         "次月留存率", "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。"
         "按首单的买家州和件数分组。",

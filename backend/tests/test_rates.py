@@ -136,6 +136,20 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.status, result.calls), ("needs_input", 1))
         self.assertIn("未覆盖完整观察期", result.answer)
 
+    async def test_bad_review_uses_minimum_score_once_per_delivered_order(self):
+        agent = self.agent([
+            "a,x,delivered,2018-07-01,,", "b,y,delivered,2018-08-01,,",
+            "c,y,delivered,2018-08-01,,", "d,y,canceled,2018-08-01,,",
+            "e,x,delivered,2018-08-01,,",
+        ], order_reviews="\n".join([SAMPLE["order_reviews"].splitlines()[0],
+            "r1,a,4,2018-07-05,", "r2,b,5,2018-08-02,", "r3,b,2,2018-08-03,",
+            "r4,d,1,2018-08-04,", "r5,e,3,2018-08-04,"]))
+        self.model.chat.side_effect = [goal("bad_review"), APPROVED]
+        result = await agent.run("调查8月差评率上升的原因")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("0/1（0.000%）→ 1/2（50.000%）", result.answer)
+        self.assertIn("reviews", result.evidence[0]["data"]["tables"])
+
     async def test_wrong_direction_and_unsupported_dimensions(self):
         self.model.chat.side_effect = [goal(direction="down"), APPROVED]
         result = await self.deliveries().run("为什么 8 月延迟率下降了？")
