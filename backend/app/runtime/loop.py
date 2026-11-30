@@ -86,7 +86,12 @@ class RunGraph:
         self.schemas = policy.schemas(registry)
         self.calls = CallHistory()
         self.prompt = state.messages[0]["content"]
-        self.progress = Progress(state.messages[-1]["content"], state.messages[1:-1])
+        self.progress = Progress(state.messages[-1]["content"], state.messages[1:-1], scope=state.working_memory)
+
+    def result(self, values: dict) -> RunResult:
+        if values["status"] == "completed" and self.state.session_name and self.registry.remember:
+            self.state.working_memory = self.registry.remember(values["scope"], self.state.evidence)
+        return self.state.result(values["status"], values["reason"], values["answer"])
 
     def snapshot(self) -> dict:
         return dict(snapshot(self.state, self.calls), dataset=self.registry.dataset_version,
@@ -369,7 +374,7 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry, polic
             if changed or (supplement and supplement != values["supplement"]):
                 raise CheckpointError("已结束的任务不能更改数据或问题，请新建运行。")
             state.emit("checkpoint.replayed")
-            return state.result(values["status"], values["reason"], values["answer"])
+            return runner.result(values)
         if checkpoint.interrupts:
             if not changed and (not supplement or supplement == values["supplement"]):
                 return state.result("needs_input", values["reason"], values["answer"])
@@ -386,4 +391,4 @@ async def run_loop(state: State, model: ChatModel, registry: ToolRegistry, polic
         raise TimeoutError
     async with asyncio.timeout(remaining):
         values = await graph.ainvoke(payload, config, durability="sync" if saver else None)
-    return state.result(values["status"], values["reason"], values["answer"])
+    return runner.result(values)

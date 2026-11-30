@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,29 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.table = load_table(CSV)
         self.session = Session("转化率", self.table.version, self.path)
         self.model = AsyncMock()
+
+    def test_working_memory_is_scoped_to_the_latest_successful_exchange(self):
+        memory = {"mode": "decline", "target": "2018-07"}
+        self.session.append(0, "one", "问", "答", memory)
+        self.session.append(0, "one", "问", "答", dict(reversed(memory.items())))
+        with self.assertRaises(SessionError):
+            self.session.append(0, "one", "问", "答", {"mode": "sql"})
+        self.assertEqual(self.session.read(1), (1, [("问", "答")], memory))
+        with self.assertRaises(SessionError):
+            Session(self.session.name, "其他数据", self.path).read(2)
+        self.assertEqual(Session("另一会话", self.table.version, self.path).read(1), (0, [], {}))
+        self.session.append(1, "two", "换个话题", "新回答")
+        self.assertEqual(self.session.read(2)[2], {})
+
+    def test_memory_failure_rolls_back_exchange(self):
+        self.session.load(1)
+        db = sqlite3.connect(self.path, autocommit=True)
+        self.addCleanup(db.close)
+        db.execute("""CREATE TRIGGER reject_insert BEFORE INSERT ON working_memory
+                      BEGIN SELECT RAISE(ABORT,'拒绝写入'); END""")
+        with self.assertRaises(SessionError):
+            self.session.append(0, "one", "问", "答", {"mode": "decline"})
+        self.assertEqual(self.session.read(1), (0, [], {}))
 
     def agent(self, **limits):
         return Agent(self.model, data_registry(self.table), SYSTEM_PROMPT,

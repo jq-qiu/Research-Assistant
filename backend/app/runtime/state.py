@@ -34,6 +34,7 @@ class State:
     token_records: list[TokenUsage] = field(default_factory=list)
     session_name: str | None = None
     session_revision: int = 0
+    working_memory: dict = field(default_factory=dict)
     question: str = ""
 
     def record_usage(self, usage: TokenUsage, stage: str) -> None:

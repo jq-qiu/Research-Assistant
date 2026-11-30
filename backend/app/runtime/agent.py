@@ -64,8 +64,10 @@ class Agent:
             async with asyncio.timeout(self.budget.timeout):
                 if self.session:
                     state.session_name = self.session.name
-                    revision, pairs = await asyncio.to_thread(self.session.load, self.budget.max_history_pairs)
+                    revision, pairs, memory = await asyncio.to_thread(self.session.read, self.budget.max_history_pairs)
                     state.session_revision = revision
+                    if not resume and self.registry.remember:
+                        state.working_memory = memory
                 if self.session and not resume:
                     limit = self.budget.max_history_chars
                     history = recent_messages(pairs, limit, self.registry.compact)
@@ -84,6 +86,7 @@ class Agent:
                 await asyncio.sleep(0)
                 write = asyncio.create_task(asyncio.to_thread(
                     self.session.append, state.session_revision, state.run_id, state.question, result.answer,
+                    state.working_memory,
                 ))
                 while not write.done():
                     try:
