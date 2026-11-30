@@ -54,6 +54,21 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsInput):
             await plan("调查 2018 年 8 月比 7 月销售额下降原因", [], {}, ask)
 
+    async def test_relative_months_and_explicit_year_win_over_history(self):
+        ask = AsyncMock(return_value=goal("2018-09", "2018-06")["content"])
+        for text, target, baseline in (
+            ("2018 年 7 月比两个月前", "2018-07", "2018-05"),
+            ("2018 年 1 月比 2 个月前", "2018-01", "2017-11"),
+            ("2017 年八月同比", "2017-08", "2016-08"),
+            ("2017 年八月", "2017-08", None),
+        ):
+            scope = await plan(f"为什么{text}销售额下降？", [{"content": EXAMPLE}], {}, ask)
+            self.assertEqual((scope["target"], scope["baseline"]), (target, baseline))
+        with self.assertRaises(NeedsInput):
+            await plan("调查 8 月销售额同比和环比下降原因", [], {}, ask)
+        scope = await plan("调查 8 月比两个月前销售额下降原因", [], {}, ask)
+        self.assertEqual((scope["target"], scope["lag"]), ("08", 2))
+
     async def test_price_decline_then_offset_and_detail(self):
         self.model.chat.side_effect = [goal(), APPROVED]
         result = await self.agent([100, 100], [30, 30, 30]).run(EXAMPLE, on_event=self.events.append)

@@ -9,14 +9,15 @@ from pydantic import Field, ValidationError
 
 from app.planner.periods import month_mentions
 from app.tools.base import Arguments, NeedsInput
-from app.tools.registry import AskModel, InvalidPlan, Review
+from app.tools.registry import AskModel, InvalidPlan
+
+from .periods import MONTH, periods_sql, resolve_periods
 
 
 EXAMPLE = "帮我调查一下为什么 8 月销售额下降了。"
 LABELS = {"summary": "核对订单量和客单价", "categories": "定位商品品类", "detail": "验证重点品类的销量和件均金额",
           "buyers": "比较新老买家", "regions": "比较买家所在州"}
 FOCUS_SHARE = Fraction(1, 2)
-MONTH = r"^(?:[1-9][0-9]{3}-)?(?:0[1-9]|1[0-2])$"
 
 
 class Goal(Arguments):
@@ -30,10 +31,10 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
 两个时期必须为月份。target 为调查月份，baseline 为基准月份，未明确基准时填 null 表示上个月。
 月份按 YYYY-MM 或 MM 输出。用户只写八月时 target="08"，程序自动查找最近有数据的同月，绝不因年份省略而澄清。
-未给出比较基准时系统按上月比较，不需要向用户确认。明确同比且指定年份时基准为去年同月。
+未给出比较基准时系统按上月比较，不需要向用户确认。同比为去年同月，N 个月前从目标月倒推。
 focus 列出用户明确要求检查的维度，品类 categories、新老买家 buyers、买家州 regions，否则为空数组。
 例如 {"mode":"decline","target":"08","baseline":null,"focus":[]}。
-缺目标月、比较方向不清、未指定年份的同比或要求凭交易记录证明业务因果时返回 {"mode":"clarify"}。
+缺目标月、比较方向不清或要求凭交易记录证明业务因果时返回 {"mode":"clarify"}。
 普通统计、不同指标、含运费、限定区域或品类、周或季度、增长分析、要求仅看某维度等不同口径，
 必须返回 {"mode":"sql"} 交给常规分析。不要忽略用户筛选范围。"""
 
@@ -59,35 +60,13 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         raise InvalidPlan from None
     if goal.mode == "sql":
         return ordinary
-    if len(mentions) == 1 and not re.search("同比|去年|前年|今年|上年|往年|同期", question):
-        # 正常调查的用户输入已指明单月。不能让模型静默改成另一年月，或擅自引入其他比较期。
-        if goal.mode == "decline" and not history:
-            goal.target, goal.baseline = mentions[0], None
-    if len(mentions) >= 2 and goal.mode == "decline":
-        if not goal.target or not goal.baseline or not all(
-            any(value.endswith(m) for value in (goal.target, goal.baseline)) for m in mentions
-        ):
-            raise NeedsInput("模型识别的比较月份与问题不一致，请明确调查月与基准月。")
-    if goal.mode == "clarify" or not goal.target or goal.baseline == goal.target:
-        raise NeedsInput("请明确调查的月份和比较基准，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
-    return goal.model_dump()
+    if goal.mode == "clarify":
+        raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
+    return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline)}
 
 
 def overview(scope: dict) -> str:
-    # 月份只接受通过格式校验的年月或月序号。缺少年份时取数据中有签收记录的最近同月。
-    target, base = scope["target"], scope["baseline"]
-    new = f"'{target}'"
-    if len(target) == 2:
-        new = f"""(SELECT MAX(substr(order_purchase_timestamp,1,7)) FROM orders
-                   WHERE order_status='delivered' AND substr(order_purchase_timestamp,6,2)='{target}')"""
-    if not base:
-        old = "strftime('%Y-%m', m||'-01','-1 month')"
-    elif len(base) == 2:
-        old = f"(CAST(substr(m,1,4) AS INTEGER)-('{base}'>=substr(m,6,2)))||'-{base}'"
-    else:
-        old = f"'{base}'"
-    return f"""WITH target AS (SELECT {new} AS m),
-    periods AS (SELECT 0 AS seq, {old} AS month FROM target UNION ALL SELECT 1, m FROM target)
+    return f"""{periods_sql(scope)}
     SELECT p.month, COUNT(o.order_id) AS orders, COUNT(t.goods_cents) AS priced,
            SUM(t.goods_cents) AS cents, SUM(t.items) AS units
     FROM periods p LEFT JOIN orders o ON o.order_status='delivered'
