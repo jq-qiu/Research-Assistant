@@ -95,6 +95,19 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsInput):
             await plan("为什么 2 月 30 天复购率下降", [], {}, AsyncMock(return_value=goal("repurchase")["content"]))
 
+    async def test_thirty_day_window_is_persisted_and_used_for_cutoff_and_numerator(self):
+        agent = self.agent(["a,x,delivered,2018-01-01,,", "b,y,delivered,2018-02-01,,",
+                            "c,z,delivered,2018-01-31,,", "d,y,delivered,2018-03-04,,",
+                            "e,z,delivered,2018-04-01,,"])
+        self.model.chat.side_effect = [{"content": json.dumps(
+            {"mode": "repurchase", "direction": "down", "days": 30})}, APPROVED]
+        result = await agent.run("调查 2018 年 2 月 30 天复购率下降原因")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("1/1（100.000%）→ 0/1（0.000%）", result.answer)
+        memory = agent.session.read(1)[2]
+        self.assertEqual((await plan("那3月呢？", [], memory, AsyncMock()))["days"], 30)
+        self.assertIn("30 天", memory["population"])
+
     async def test_incomplete_repurchase_window_stops_before_breakdown(self):
         agent = self.agent(["a,x,delivered,2018-06-01,,", "b,y,delivered,2018-07-01,,"])
         self.model.chat.side_effect = [goal("repurchase", "down")]

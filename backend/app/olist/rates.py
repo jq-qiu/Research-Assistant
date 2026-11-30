@@ -40,17 +40,31 @@ def cohort(condition: str) -> str:
 
 
 CUTOFF = "(SELECT date(MAX(order_purchase_timestamp)) FROM orders WHERE order_status='delivered')"
+
+
+def repurchase(days: int) -> Metric:
+    if type(days) is not int or not 1 <= days <= 365:
+        raise ValueError("复购窗口须为 1 至 365 天")
+    return Metric(
+        f"{days} 天复购率", f"以首次已签收订单的下单月划分买家，首单后 {days} 天内再次下单且签收计为复购。"
+        "同一时刻的订单不计复购。按首单的买家州和件数分组。",
+        cohort(f"unixepoch(ts)>unixepoch(first_ts) AND unixepoch(ts)<=unixepoch(first_ts)+{days}*86400"),
+        f"date(p.month||'-01','+1 month','+{days} days')<={CUTOFF}")
+
+
+def metric_for(scope: dict) -> Metric:
+    if scope["mode"] == "repurchase":
+        return repurchase(scope.get("days") or 90)
+    return METRICS[scope["mode"]]
+
+
 METRICS = {
     "retention": Metric(
         "次月留存率", "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。"
         "按首单的买家州和件数分组。",
         cohort("substr(ts,1,7)=strftime('%Y-%m',first_ts,'start of month','+1 month')"),
         f"date(p.month||'-01','+2 months')<={CUTOFF}"),
-    "repurchase": Metric(
-        "90 天复购率", "以首次已签收订单的下单月划分买家，首单后 90 天内再次下单且签收计为复购。"
-        "同一时刻的订单不计复购。按首单的买家州和件数分组。",
-        cohort("unixepoch(ts)>unixepoch(first_ts) AND unixepoch(ts)<=unixepoch(first_ts)+90*86400"),
-        f"date(p.month||'-01','+1 month','+90 days')<={CUTOFF}"),
+    "repurchase": repurchase(90),
     "late": Metric(
         "物流延迟率", "按下单月统计已签收且实际与预计送达日期齐全的订单，实际送达日晚于预计日计为延迟。",
         f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
@@ -71,7 +85,7 @@ AUDIT = """核对用户问题、scope、报告和本轮汇总证据。只返回 
 
 
 def query(scope: dict, axis: str | None = None) -> str:
-    metric = METRICS[scope["mode"]]
+    metric = metric_for(scope)
     source = f"{periods_sql(scope)}, samples AS ({metric.samples})"
     if axis is None:
         return f"""{source}
@@ -121,7 +135,7 @@ def components(rows: list, groups: list) -> list[tuple[str, Fraction, Fraction]]
 
 
 def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
-    metric = METRICS[scope["mode"]]
+    metric = metric_for(scope)
     plan = QueryPlan({**LABELS, "summary": f"核对{metric.name}和样本量"}, evidence)
     rows = plan.add("summary", query(scope), "summary", [])
     if rows and not problem(rows) and matches(scope, rows):
@@ -150,7 +164,7 @@ def verify(scope: dict, evidence: list[dict]) -> Review:
     error = problem(rows)
     if error:
         return Review("incomplete_period", clarification=error)
-    metric = METRICS[scope["mode"]]
+    metric = metric_for(scope)
     old, new = rows
     change = rate(new) - rate(old)
     lines = [f"{new[0]} 比 {old[0]}，{metric.name}变化 {points(change)}。[{ids[0]}]",

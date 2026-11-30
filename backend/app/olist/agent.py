@@ -98,7 +98,7 @@ def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
 
 async def review(question: str, history: list[dict], scope: dict, candidate: Review,
                  ask: AskModel, *, catalog: Catalog) -> Review:
-    metric = rates.METRICS.get(scope.get("mode"))
+    metric = rates.metric_for(scope) if scope.get("mode") in rates.METRICS else None
     investigating = metric is not None or scope.get("mode") == "decline"
     if investigating:
         payload = {"question": question, "history": history, "scope": scope, "report": candidate.answer,

@@ -17,6 +17,7 @@ from .periods import MONTH, explicit_months, follow_periods, resolve_periods
 class Goal(Arguments):
     mode: Literal["decline", "late", "repurchase", "retention", "sql", "clarify"]
     direction: Literal["up", "down"] | None = None
+    days: int | None = Field(default=None, ge=1, le=365)
     hypotheses: list[Factor] = Field(default_factory=list, max_length=4)
     major: bool = False
     target: str | None = Field(default=None, pattern=MONTH)
@@ -60,7 +61,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
     sources = sorted({1, *(t["source"] for t in tests)})
     checks = [{k: v for k, v in t.items() if k != "value"} for t in tests]
     if scope["mode"] in rates.METRICS:
-        return {"goal": goal, "metric": scope["mode"], "population": rates.METRICS[scope["mode"]].definition,
+        return {"goal": goal, "metric": scope["mode"], "population": rates.metric_for(scope).definition,
                 "findings": {"direction_confirmed": rates.matches(scope, rows), "tests": checks},
                 "evidence_ids": sources}
     volume, price = sales.effects(rows)
@@ -72,7 +73,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
 全站物流延迟率（按下单月，已签收且两日期完整，实际送达日晚于预计日）的变化原因用 late。
-首次已签收订单下单后 90 天内的复购率变化原因用 repurchase，按首购月划分。其他窗口或未指定窗口时不要猜测。
+首次已签收订单下单后 N 天内的复购率变化原因用 repurchase，按首购月划分。days 填用户指定的 1 到 365 整数天，未指定窗口不猜测。
 次月留存率变化原因用 retention，按首购月划分，留存指紧接的自然月仍下单且签收，其他留存定义交给 sql。
 比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
 例如 {"mode":"late","direction":"up","target":"08","baseline":null,"focus":[]}。
@@ -140,6 +141,12 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
     goal.check()
     if goal.mode == "repurchase":
         windows = re.findall(r"([\d一二三四五六七八九十百]+)\s*[天日]", question)
-        if (not windows and previous.get("mode") != goal.mode) or set(windows) - {"90", "九十"}:
-            raise NeedsInput("请确认复购观察窗口，例如首购后 90 天内。")
+        if not windows and previous.get("mode") == goal.mode:
+            goal.days = previous["days"]
+        else:
+            lengths = {int(w) if w.isdecimal() and len(w) <= 3 else {"九十": 90, "六十": 60, "三十": 30}.get(w)
+                       for w in windows}
+            if lengths != {goal.days or 90}:
+                raise NeedsInput("请明确一个复购观察窗口，例如首购后 30 天内。")
+            goal.days = lengths.pop()
     return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline)}
