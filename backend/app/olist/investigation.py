@@ -78,16 +78,28 @@ def candidate(question: str) -> bool:
                 and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|分析.*[跌降升涨]|[跌降升涨].*分析", question))
 
 
+def follow_goal(question: str, previous: dict) -> dict | None:
+    try:
+        saved = SavedGoal.model_validate(previous["goal"])
+        saved.check()
+    except (KeyError, ValidationError):
+        raise NeedsInput("保存的调查范围无效，请新建会话。") from None
+    return follow_periods(question, explicit_months(question), saved.model_dump())
+
+
+def scope_only(question: str, previous: dict) -> bool:
+    # 只有可以完整还原的追问才跳过文本历史。其余情况仍由规划器核对上下文。
+    try:
+        return follow_goal(question, previous) is not None
+    except NeedsInput:
+        return False
+
+
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
     ordinary = {"mode": "sql", "question": question}
     mentions = explicit_months(question)
     if "goal" in previous:
-        try:
-            saved = SavedGoal.model_validate(previous["goal"])
-            saved.check()
-        except ValidationError:
-            raise NeedsInput("保存的调查范围无效，请新建会话。") from None
-        follow = follow_periods(question, mentions, saved.model_dump())
+        follow = follow_goal(question, previous)
         if follow:
             return follow
         previous = {}

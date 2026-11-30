@@ -70,11 +70,16 @@ class Agent:
                         state.working_memory = memory
                 if self.session and not resume:
                     limit = self.budget.max_history_chars
-                    history = recent_messages(pairs, limit, self.registry.compact)
-                    if pairs and sum(map(len, pairs[0])) > limit:
-                        state.emit("history.truncated", code="scope_only" if history else "unavailable")
-                        if not history:
-                            raise MissingHistory
+                    if state.working_memory and self.registry.scope_only and self.registry.scope_only(
+                            state.question, state.working_memory):
+                        history = []
+                        state.emit("history.truncated", code="scope_only")
+                    else:
+                        history = recent_messages(pairs, limit, self.registry.compact)
+                        if pairs and sum(map(len, pairs[0])) > limit:
+                            state.emit("history.truncated", code="scope_only" if history else "unavailable")
+                            if not history:
+                                raise MissingHistory
                     state.messages.extend(history)
                     state.emit("session.loaded", session=self.session.name,
                                revision=revision, history_pairs=len(history) // 2)

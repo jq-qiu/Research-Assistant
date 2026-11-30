@@ -84,12 +84,17 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
                                  ("改成和 5 月比", ["05", "06"])):
             session = Session("连续追问", catalog.version, path)
             agent = Agent(self.model, olist_registry(catalog), PROMPT,
-                          budget=Budget(max_history_pairs=1), session=session)
+                          budget=Budget(max_history_pairs=1, max_history_chars=12), session=session)
             result = await agent.run(question)
             self.assertEqual((result.status, result.calls), ("completed", 1), (question, result.answer))
             rows = result.evidence[0]["data"]["rows"]
             self.assertEqual([r[0] for r in rows], [f"2017-{m}" for m in months])
         self.assertEqual(self.model.chat.await_count, 5)
+        audit = json.loads(self.model.chat.await_args.args[0][1]["content"])
+        self.assertEqual(audit["history"], [])
+        self.assertEqual(audit["scope"]["target"], "2017-06")
+        unrelated = await agent.run("这个月有多少订单？")
+        self.assertEqual(unrelated.reason, "history_limit")
         memory = session.read(1)[2]
         self.assertFalse(memory["findings"]["sales_down"])
         self.assertNotIn("SELECT", str(memory))

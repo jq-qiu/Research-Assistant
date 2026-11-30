@@ -140,6 +140,6 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolReg
              retry_on_timeout=False),
         Tool("clarify_analysis", "缺少口径或数据时向用户澄清", Clarification, clarify, evidence=False),
         dataset_version=catalog.version, planner=investigation.plan, schedule=investigation.schedule, verifier=verify,
-        remember=investigation.remember,
+        remember=investigation.remember, scope_only=investigation.scope_only,
         reviewer=partial(review, catalog=catalog) if semantic_review else None,
     )
