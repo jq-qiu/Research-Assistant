@@ -1,4 +1,4 @@
-"""命令行运行转化率分析或显式启用受限 Python 表格分析。"""
+"""命令行运行转化率分析、通用单表分析或 Olist 多表分析。"""
 
 import argparse
 import asyncio
@@ -82,7 +82,7 @@ def json_line(event: Event) -> None:
 
 
 def export_evidence(path: Path, result: RunResult, version: str) -> None:
-    # 白名单导出。模型代码、用户提问、原始消息和内部调用参数留在运行时。
+    # 多表证据含实际 SQL。原始消息、Python 脚本和其他调用参数留在运行时。
     facts = [{"id": i, "tool": item["name"], "data": item["data"]}
              for i, item in enumerate(result.evidence, 1)]
     record = {"run_id": result.run_id, "dataset_version": version, "facts": facts}
@@ -96,17 +96,17 @@ async def main() -> int:
     parser.add_argument("question", nargs="?", default="", help="分析问题，恢复时可补充说明")
     parser.add_argument("--checkpoint", action="store_true", help="在本机明文保存可恢复的运行状态")
     parser.add_argument("--resume", help="使用原运行 ID 恢复已保存的任务")
-    parser.add_argument("--csv", type=Path, required=True, help="已授权的本地 CSV")
-    parser.add_argument("--mode", choices=("conversion", "general"), default="conversion",
-                        help="默认分析转化率。general 允许模型对本次表格副本运行受限 Python")
+    parser.add_argument("--csv", type=Path, help="单表模式必填，已授权的本地 CSV")
+    parser.add_argument("--mode", choices=("conversion", "general", "olist"), default="conversion",
+                        help="默认分析转化率。general 分析单表，olist 只读查询本地 Olist 数据库")
     parser.add_argument("--filter", action="append", default=[], metavar="列=值",
                         help="仅 general，执行前锁定等值筛选范围，可重复指定不同列")
     parser.add_argument("--sandbox", choices=("monty", "docker"), default="monty",
                         help="通用模式使用的执行环境，Docker 需预先构建分析镜像")
-    parser.add_argument("--session", help="在本地保存或继续同名会话，要求 CSV 内容一致")
+    parser.add_argument("--session", help="在本地保存或继续同名会话，要求数据版本一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
     parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
-    parser.add_argument("--evidence-out", type=Path, help="通用分析成功后新建 JSON 文件，按报告编号保存证据")
+    parser.add_argument("--evidence-out", type=Path, help="通用或多表分析成功后保存证据，多表包含 SQL")
     parser.add_argument("--verification", choices=("hybrid", "rules"), default="hybrid",
                         help="默认先核对工具数据，再独立调用模型审查报告。rules 仅做规则核验")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
@@ -115,8 +115,14 @@ async def main() -> int:
     parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
     parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
     args = parser.parse_args()
-    if (args.filter or args.sandbox == "docker" or args.evidence_out) and args.mode != "general":
-        parser.error("--filter、--evidence-out 和 Docker 沙箱仅适用于 --mode general")
+    if args.mode == "olist" and args.csv:
+        parser.error("olist 使用预先导入的数据库，不接受 --csv")
+    if args.mode != "olist" and not args.csv:
+        parser.error("单表分析需要 --csv")
+    if (args.filter or args.sandbox == "docker") and args.mode != "general":
+        parser.error("--filter 和 Docker 沙箱仅适用于 --mode general")
+    if args.evidence_out and args.mode == "conversion":
+        parser.error("--evidence-out 仅适用于 general 或 olist")
     if args.evidence_out and (args.evidence_out.exists() or
                               (args.trace and args.trace.resolve() == args.evidence_out.resolve())):
         parser.error("证据文件必须是新路径，不能覆盖已有文件或追踪文件")
@@ -131,7 +137,14 @@ async def main() -> int:
         budget = Budget(max_turns=args.max_turns, max_calls=args.max_calls,
                         timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout)
         hybrid = args.verification == "hybrid"
-        if args.mode == "general":
+        if args.mode == "olist":
+            from app.olist.agent import PROMPT, olist_registry
+            from app.olist.catalog import load_catalog
+
+            table = load_catalog()
+            registry = olist_registry(table, semantic_review=hybrid)
+            prompt = PROMPT
+        elif args.mode == "general":
             from app.tools.general import GENERAL_PROMPT, general_registry
             from app.tools.tabular import load_csv
 
