@@ -43,6 +43,22 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
             "h,y,canceled,2018-08-03,2018-08-05,2018-08-03",
         ])
 
+    async def test_competing_hypotheses_drive_queries_and_get_distinct_verdicts(self):
+        goal_data = {"mode": "late", "direction": "up", "target": "08",
+                     "hypotheses": ["regions_mix", "regions_within", "basket_mix"]}
+        self.model.chat.side_effect = [{"content": json.dumps(goal_data)}, APPROVED]
+        agent = self.deliveries()
+        result = await agent.run("验证 8 月延迟率上升是否主要来自州构成、州内比率或订单件数构成")
+        self.assertEqual((result.status, result.calls), ("completed", 3), result.answer)
+        self.assertIn("买家州构成 — 方向相反", result.answer)
+        self.assertIn("州内比率 — 支持", result.answer)
+        tests = agent.session.read(1)[2]["findings"]["tests"]
+        self.assertEqual([t["source"] for t in tests], [2, 2, 3])
+        self.assertTrue(all("value" not in t for t in tests))
+        goal_data["hypotheses"] = ["volume"]
+        with self.assertRaises(NeedsInput):
+            await plan("为什么 8 月延迟率上升？", [], {}, AsyncMock(return_value=json.dumps(goal_data)))
+
     async def test_delivery_offset_and_reconciliation(self):
         self.model.chat.side_effect = [goal(), APPROVED]
         agent = self.deliveries()

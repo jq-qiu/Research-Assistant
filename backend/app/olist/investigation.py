@@ -9,18 +9,27 @@ from pydantic import Field, ValidationError
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
-from . import rates, sales
+from . import hypotheses, rates, sales
+from .hypotheses import Factor
 from .periods import MONTH, explicit_months, follow_periods, resolve_periods
 
 
 class Goal(Arguments):
     mode: Literal["decline", "late", "repurchase", "retention", "sql", "clarify"]
     direction: Literal["up", "down"] | None = None
+    hypotheses: list[Factor] = Field(default_factory=list, max_length=4)
+    major: bool = False
     target: str | None = Field(default=None, pattern=MONTH)
     baseline: str | None = Field(default=None, pattern=MONTH)
     focus: list[Literal["categories", "buyers", "regions", "basket"]] = Field(default_factory=list, max_length=3)
 
     def check(self):
+        self.hypotheses = list(dict.fromkeys(self.hypotheses))
+        for factor in self.hypotheses:
+            if (factor in {"volume", "order_value"}) != (self.mode == "decline"):
+                raise NeedsInput("待验证的因素与指标不匹配，请明确要检验的解释。")
+            if self.mode in rates.METRICS:
+                self.focus.append(factor.split("_")[0])
         if self.mode in rates.METRICS:
             if not self.direction or not set(self.focus) <= rates.LABELS.keys():
                 raise NeedsInput("请确认比率变化方向和调查维度，支持按买家州或订单件数调查。")
@@ -47,13 +56,17 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
         return {}
     rows = evidence[0]["data"]["rows"]
     goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
+    tests = hypotheses.assess(scope, evidence)
+    sources = sorted({1, *(t["source"] for t in tests)})
+    checks = [{k: v for k, v in t.items() if k != "value"} for t in tests]
     if scope["mode"] in rates.METRICS:
         return {"goal": goal, "metric": scope["mode"], "population": rates.METRICS[scope["mode"]].definition,
-                "findings": {"direction_confirmed": rates.matches(scope, rows)}, "evidence_ids": [1]}
+                "findings": {"direction_confirmed": rates.matches(scope, rows), "tests": checks},
+                "evidence_ids": sources}
     volume, price = sales.effects(rows)
     return {"goal": goal, "metric": "goods_cents", "population": "delivered",
             "findings": {"sales_down": rows[1][3] < rows[0][3], "volume_down": volume < 0,
-                         "order_value_down": price < 0}, "evidence_ids": [1]}
+                         "order_value_down": price < 0, "tests": checks}, "evidence_ids": sources}
 
 
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
@@ -63,6 +76,9 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 次月留存率变化原因用 retention，按首购月划分，留存指紧接的自然月仍下单且签收，其他留存定义交给 sql。
 比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
 例如 {"mode":"late","direction":"up","target":"08","baseline":null,"focus":[]}。
+用户要求检验某种解释时，用 hypotheses 数组提出可核验的因素，不填写结果。其余情况留空数组。
+商品额可检验订单量 volume、客单价 order_value。比率可检验买家州构成 regions_mix、州内比率 regions_within、
+订单件数构成 basket_mix、同件数组内比率 basket_within。用户提出竞争解释时同时列出，不猜结论。
 两个时期必须为月份。target 为调查月份，baseline 为基准月份，未明确基准时填 null 表示上个月。
 月份按 YYYY-MM 或 MM 输出。用户只写八月时 target="08"，程序自动查找最近有数据的同月，绝不因年份省略而澄清。
 未给出比较基准时系统按上月比较，不需要向用户确认。同比为去年同月，N 个月前从目标月倒推。
@@ -75,7 +91,7 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 
 def candidate(question: str) -> bool:
     return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率|复购率|次月留存", question, re.I)
-                and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|分析.*[跌降升涨]|[跌降升涨].*分析", question))
+                and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|验证|检验|是否主要|是不是|分析.*[跌降升涨]|[跌降升涨].*分析", question))
 
 
 def follow_goal(question: str, previous: dict) -> dict | None:
@@ -118,6 +134,9 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         return ordinary
     if goal.mode == "clarify":
         raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
+    goal.major = bool(re.search("主要|主因|一半|半数", question))
+    if goal.major and not goal.hypotheses and re.search("是否|是不是|验证|检验", question):
+        raise NeedsInput("请明确待验证的主要因素，例如订单量、客单价、地区构成或州内比率。")
     goal.check()
     if goal.mode == "repurchase":
         windows = re.findall(r"([\d一二三四五六七八九十百]+)\s*[天日]", question)

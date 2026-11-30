@@ -13,7 +13,7 @@ from pydantic import Field, ValidationError
 from app.tools.base import Arguments, NeedsInput, Output, Tool, ToolError
 from app.tools.registry import AskModel, InvalidVerdict, Review, ToolRegistry
 
-from . import investigation, rates, report
+from . import hypotheses, investigation, rates, report
 from .catalog import Catalog
 
 
@@ -79,9 +79,9 @@ def execute_sql(catalog: Catalog, sql: str) -> dict:
 
 def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
     if scope.get("mode") in rates.METRICS:
-        return rates.verify(scope, evidence)
+        return hypotheses.explain(scope, evidence, rates.verify(scope, evidence))
     if scope.get("mode") == "decline":
-        return report.verify_sales(scope, evidence)
+        return hypotheses.explain(scope, evidence, report.verify_sales(scope, evidence))
     if not evidence:
         return Review("missing_query", feedback="请先运行查询")
     fact = evidence[-1]["data"]

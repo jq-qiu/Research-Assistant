@@ -119,6 +119,18 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsInput):
             await plan("为什么销售额比两个月前下降？", [], {}, AsyncMock(return_value=goal()["content"]))
 
+    async def test_primary_factor_is_measured_against_net_decline(self):
+        response = {"content": json.dumps({"mode": "decline", "target": "08",
+                                          "hypotheses": ["volume", "order_value"]})}
+        self.model.chat.side_effect = [response, APPROVED]
+        result = await self.agent([100, 100, 100], [20, 20]).run("验证8月销售额下降是否主要因为订单量还是客单价")
+        self.assertIn("订单量 — 贡献未达一半", result.answer)
+        self.assertIn("客单价 — 支持", result.answer)
+        self.model.chat.side_effect = [response, APPROVED]
+        result = await self.agent([100], [110]).run("验证8月销售额下降是否主要因为订单量还是客单价")
+        self.assertIn("变化前提不成立", result.answer)
+        self.assertEqual(result.calls, 1)
+
     async def test_price_decline_then_offset_and_detail(self):
         self.model.chat.side_effect = [goal(), APPROVED]
         result = await self.agent([100, 100], [30, 30, 30]).run(EXAMPLE, on_event=self.events.append)
