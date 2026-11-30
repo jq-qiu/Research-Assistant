@@ -16,6 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.memory.session import Session
 from app.models.client import ModelClient
+from app.olist.agent import PROMPT as OLIST_PROMPT, olist_registry
+from app.olist.catalog import DATABASE, load_catalog
+from app.olist.questions import QUESTIONS
 from app.runtime.agent import Agent
 from app.tools.analysis import load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
@@ -68,7 +71,7 @@ async def local_request(request: Request, response: Response):
         raise HTTPException(403, "仅允许同源请求")
 
 
-def create_app(directory: Path = ROOT / ".insightagent" / "web") -> FastAPI:
+def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: Path = DATABASE) -> FastAPI:
     runs: RunManager
     model: ModelClient
     uploads: Uploads
@@ -92,7 +95,12 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web") -> FastAPI:
         if dataset == "demo":
             registry = data_registry(load_table(sample_path(dataset)), semantic_review=False)
             return Agent(OfflineDemo(), registry, SYSTEM_PROMPT, checkpoint_dir=checkpoints)
-        if dataset == "segments":
+        if dataset == "olist":
+            try:
+                registry, prompt = olist_registry(load_catalog(olist_path)), OLIST_PROMPT
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+        elif dataset == "segments":
             registry, prompt = data_registry(load_table(sample_path(dataset))), SYSTEM_PROMPT
         else:
             if re.fullmatch("[a-f0-9]{32}", dataset):
@@ -114,6 +122,16 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web") -> FastAPI:
             path = sample_path(key)
             samples.append({"id": key, "file": path.name, "name": name, "question": question,
                             **describe(load_csv(path))})
+        if olist_path.is_file():
+            try:
+                catalog = load_catalog(olist_path)
+            except ValueError:
+                # 单独的分析库不可用时仍保留 CSV 工作台。
+                pass
+            else:
+                samples.append({"id": "olist", "file": "Olist · 数据字典", "name": "Olist 电商多表",
+                                "question": QUESTIONS["sales"][1], "questions": list(QUESTIONS.values()),
+                                "tables": catalog.describe(), "version": catalog.version})
         return samples + uploads.recent()
 
     @app.post("/api/datasets", status_code=201)

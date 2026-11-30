@@ -19,6 +19,7 @@ from app.tools.tabular import load_csv
 from tests.goals import goal
 from tests.test_checkpoint import APPROVE
 from tests.test_general import COMPUTE, END, ORDERS, PROFILE
+from tests.test_olist import APPROVED, TOTAL, fixture
 from tests.test_semantic import DRAFT, RATE, request
 
 
@@ -117,7 +118,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         await self.connect()
 
     async def connect(self):
-        app = create_app(self.directory)
+        app = create_app(self.directory, olist_path=self.directory / "olist.sqlite3")
         self.lifespan = app.router.lifespan_context(app)
         await self.lifespan.__aenter__()
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000")
@@ -261,6 +262,22 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(completed["status"], "completed")
         self.assertEqual(rest[-1]["data"]["turns"], 5)
         self.assertEqual(self.chat.await_count, 5)
+
+    async def test_local_olist_available_only_after_import(self):
+        body = {"dataset": "olist", "question": "订单支付额多少分？"}
+        self.assertEqual((await self.client.post("/api/runs", json=body)).status_code, 422)
+        fixture(self.directory / "olist.sqlite3")
+        sample = next(d for d in (await self.client.get("/api/datasets")).json() if d["id"] == "olist")
+        self.assertEqual(len(sample["questions"]), 10)
+        self.assertEqual(sample["tables"]["orders"]["rows"], 2)
+        self.assertNotIn("不应读入原文", str(sample))
+        self.chat.side_effect = [request("inspect_tables"), request("execute_sql", sql=TOTAL, purpose="支付合计"),
+                                 END, APPROVED]
+        response = await self.client.post("/api/runs", json=body)
+        events, run = await self.stream("/api/runs/" + response.json()["run_id"])
+        self.assertEqual(run["status"], "completed")
+        self.assertIn("支付分 340", events[-1]["data"]["answer"])
+        self.assertEqual(events[-1]["data"]["evidence"][0]["data"]["sql"], TOTAL)
 
     async def test_offline_demo_uses_fixed_question_and_real_tools(self):
         self.assertEqual((await self.client.get("/")).status_code, 200)
