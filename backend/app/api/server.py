@@ -19,6 +19,7 @@ from app.models.client import ModelClient
 from app.olist.agent import PROMPT as OLIST_PROMPT, olist_registry
 from app.olist.catalog import DATABASE, load_catalog
 from app.olist.questions import QUESTIONS
+from app.olist.sales import EXAMPLE
 from app.runtime.agent import Agent
 from app.tools.analysis import load_table
 from app.tools.data_tools import SYSTEM_PROMPT, data_registry
@@ -130,7 +131,7 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: 
                 pass
             else:
                 samples.append({"id": "olist", "file": "Olist · 数据字典", "name": "Olist 电商多表",
-                                "question": QUESTIONS["sales"][1], "questions": list(QUESTIONS.values()),
+                                "question": EXAMPLE, "questions": [("自主调查销售降幅", EXAMPLE), *QUESTIONS.values()],
                                 "tables": catalog.describe(), "version": catalog.version})
         return samples + uploads.recent()
 

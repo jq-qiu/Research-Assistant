@@ -268,7 +268,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/api/runs", json=body)).status_code, 422)
         fixture(self.directory / "olist.sqlite3")
         sample = next(d for d in (await self.client.get("/api/datasets")).json() if d["id"] == "olist")
-        self.assertEqual(len(sample["questions"]), 10)
+        self.assertEqual(len(sample["questions"]), 11)
+        self.assertEqual(sample["question"], sample["questions"][0][1])
         self.assertEqual(sample["tables"]["orders"]["rows"], 2)
         self.assertNotIn("不应读入原文", str(sample))
         self.chat.side_effect = [request("inspect_tables"), request("execute_sql", sql=TOTAL, purpose="支付合计"),
