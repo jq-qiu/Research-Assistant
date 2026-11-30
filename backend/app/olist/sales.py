@@ -1,95 +1,16 @@
 """用全站签收商品额验证降幅，再按已有证据选择下钻维度。"""
 
-import json
 import re
 from fractions import Fraction
-from typing import Literal
 
-from pydantic import Field, ValidationError
-
-from app.planner.periods import month_mentions
-from app.tools.base import Arguments, NeedsInput
-from app.tools.registry import AskModel, InvalidPlan
-
-from .periods import MONTH, follow_periods, periods_sql, resolve_periods
+from .periods import MONTH, periods_sql
+from .steps import QueryPlan
 
 
 EXAMPLE = "帮我调查一下为什么 8 月销售额下降了。"
 LABELS = {"summary": "核对订单量和客单价", "categories": "定位商品品类", "detail": "验证重点品类的销量和件均金额",
           "buyers": "比较新老买家", "regions": "比较买家所在州"}
 FOCUS_SHARE = Fraction(1, 2)
-
-
-class Goal(Arguments):
-    mode: Literal["decline", "sql", "clarify"]
-    target: str | None = Field(default=None, pattern=MONTH)
-    baseline: str | None = Field(default=None, pattern=MONTH)
-    focus: list[Literal["categories", "buyers", "regions"]] = Field(default_factory=list, max_length=3)
-
-
-class SavedGoal(Goal):
-    mode: Literal["decline"]
-    target: str = Field(pattern=MONTH)
-    baseline: str = Field(pattern=MONTH)
-    lag: int | None = Field(ge=1, le=99)
-
-
-def remember(scope: dict, evidence: list[dict]) -> dict:
-    if scope["mode"] != "decline":
-        return {}
-    rows = evidence[0]["data"]["rows"]
-    goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
-    volume, price = effects(rows)
-    return {"goal": goal, "metric": "goods_cents", "population": "delivered",
-            "findings": {"sales_down": rows[1][3] < rows[0][3], "volume_down": volume < 0,
-                         "order_value_down": price < 0}, "evidence_ids": [1]}
-
-
-PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
-全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
-两个时期必须为月份。target 为调查月份，baseline 为基准月份，未明确基准时填 null 表示上个月。
-月份按 YYYY-MM 或 MM 输出。用户只写八月时 target="08"，程序自动查找最近有数据的同月，绝不因年份省略而澄清。
-未给出比较基准时系统按上月比较，不需要向用户确认。同比为去年同月，N 个月前从目标月倒推。
-focus 列出用户明确要求检查的维度，品类 categories、新老买家 buyers、买家州 regions，否则为空数组。
-例如 {"mode":"decline","target":"08","baseline":null,"focus":[]}。
-缺目标月、比较方向不清或要求凭交易记录证明业务因果时返回 {"mode":"clarify"}。
-普通统计、不同指标、含运费、限定区域或品类、周或季度、增长分析、要求仅看某维度等不同口径，
-必须返回 {"mode":"sql"} 交给常规分析。不要忽略用户筛选范围。"""
-
-
-def candidate(question: str) -> bool:
-    return bool(re.search(r"销售额|商品额|成交额|营收|GMV", question, re.I)
-                and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|分析.*[跌降]|[跌降].*分析", question))
-
-
-async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
-    ordinary = {"mode": "sql", "question": question}
-    mentions = month_mentions(question)
-    if "goal" in previous:
-        try:
-            saved = SavedGoal.model_validate(previous["goal"]).model_dump()
-        except ValidationError:
-            raise NeedsInput("保存的调查范围无效，请新建会话。") from None
-        follow = follow_periods(question, mentions, saved)
-        if follow:
-            return follow
-        previous = {}
-    if not (candidate(question) or previous.get("mode") == "decline" or
-            (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and
-             re.fullmatch(r"(?:改为|换成|那)?[\d年月一二三四五六七八九十\s-]+[呢？?。]*", question))):
-        return ordinary
-    payload = {"question": question, "history": history, "previous": previous, "explicit_months": mentions}
-    content = await ask([{"role": "system", "content": PLAN},
-                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
-    try:
-        goal = Goal.model_validate_json(content)
-    except ValidationError:
-        raise InvalidPlan from None
-    if goal.mode == "sql":
-        return ordinary
-    if goal.mode == "clarify":
-        raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
-    return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline)}
 
 
 def overview(scope: dict) -> str:
@@ -168,15 +89,8 @@ def category_detail(name: str, old: str, new: str) -> str:
 def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
     if scope["mode"] != "decline":
         return []
-    steps = []
-    def add(key: str, sql: str, reason: str, depends: list[str]):
-        ids = [i for i, e in enumerate(evidence, 1) if e["data"]["sql"] == sql]
-        steps.append({"id": key, "label": LABELS[key], "tool": "execute_sql",
-                      "arguments": {"purpose": LABELS[key], "sql": sql}, "reason": reason,
-                      "depends_on": depends, "status": "completed" if ids else "ready", "evidence_ids": ids})
-        return evidence[ids[0]-1]["data"]["rows"] if ids else None
-
-    rows = add("summary", overview(scope), "summary", [])
+    plan = QueryPlan(LABELS, evidence)
+    rows = plan.add("summary", overview(scope), "summary", [])
     if rows and not problem(rows) and rows[1][3] < rows[0][3]:
         volume, price = effects(rows)
         axes = []
@@ -188,17 +102,14 @@ def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
         primary = {}
         reason = "both_drop" if max(volume, price) < 0 else "price_drop" if price < 0 else "volume_drop"
         for axis in axes:
-            primary[axis] = add(axis, breakdown(axis, rows[0][0], rows[1][0]), reason, ["summary"])
+            primary[axis] = plan.add(axis, breakdown(axis, rows[0][0], rows[1][0]), reason, ["summary"])
         # 两个因素互相抵消时，先核对主要方向，再从其他维度交叉检查。
         if all(primary.values()) and max(volume, price) > 0:
             for axis in ("categories", "buyers", "regions"):
                 if axis not in axes:
-                    primary[axis] = add(axis, breakdown(axis, rows[0][0], rows[1][0]), "offset", axes)
+                    primary[axis] = plan.add(axis, breakdown(axis, rows[0][0], rows[1][0]), "offset", axes)
         if primary.get("categories"):
             name, start, end, *_ = primary["categories"][0]
             if start - end >= FOCUS_SHARE * (rows[0][3] - rows[1][3]):
-                add("detail", category_detail(name, rows[0][0], rows[1][0]), "concentration", ["categories"])
-    steps.append({"id": "report", "label": "核对各维度合计并交付", "tool": None,
-                  "depends_on": [s["id"] for s in steps], "evidence_ids": [],
-                  "status": "ready" if all(s["status"] == "completed" for s in steps) else "blocked"})
-    return steps
+                plan.add("detail", category_detail(name, rows[0][0], rows[1][0]), "concentration", ["categories"])
+    return plan.finish()

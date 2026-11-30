@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock
 from app.memory.session import Session
 from app.olist.agent import PROMPT, olist_registry
 from app.olist.report import verify_sales
-from app.olist.sales import EXAMPLE, Goal, effects, plan, schedule
+from app.olist.investigation import Goal, plan
+from app.olist.sales import EXAMPLE, effects, schedule
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.runtime.policy import Policy

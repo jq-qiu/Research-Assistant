@@ -13,7 +13,7 @@ from pydantic import Field, ValidationError
 from app.tools.base import Arguments, NeedsInput, Output, Tool, ToolError
 from app.tools.registry import AskModel, InvalidVerdict, Review, ToolRegistry
 
-from . import report, sales
+from . import investigation, report, sales
 from .catalog import Catalog
 
 
@@ -135,7 +135,7 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolReg
         Tool("execute_sql", "查询 Olist 数据。仅限单条只读 SQLite 查询，最多 30 行 12 列", Query, query,
              retry_on_timeout=False),
         Tool("clarify_analysis", "缺少口径或数据时向用户澄清", Clarification, clarify, evidence=False),
-        dataset_version=catalog.version, planner=sales.plan, schedule=sales.schedule, verifier=verify,
-        remember=sales.remember,
+        dataset_version=catalog.version, planner=investigation.plan, schedule=sales.schedule, verifier=verify,
+        remember=investigation.remember,
         reviewer=partial(review, catalog=catalog) if semantic_review else None,
     )
