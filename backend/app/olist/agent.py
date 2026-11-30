@@ -13,7 +13,7 @@ from pydantic import Field, ValidationError
 from app.tools.base import Arguments, NeedsInput, Output, Tool, ToolError
 from app.tools.registry import AskModel, InvalidVerdict, Review, ToolRegistry
 
-from . import investigation, report, sales
+from . import investigation, rates, report
 from .catalog import Catalog
 
 
@@ -78,6 +78,8 @@ def execute_sql(catalog: Catalog, sql: str) -> dict:
 
 
 def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
+    if scope.get("mode") in rates.METRICS:
+        return rates.verify(scope, evidence)
     if scope.get("mode") == "decline":
         return report.verify_sales(scope, evidence)
     if not evidence:
@@ -96,7 +98,8 @@ def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
 
 async def review(question: str, history: list[dict], scope: dict, candidate: Review,
                  ask: AskModel, *, catalog: Catalog) -> Review:
-    investigating = scope.get("mode") == "decline"
+    metric = rates.METRICS.get(scope.get("mode"))
+    investigating = metric is not None or scope.get("mode") == "decline"
     if investigating:
         payload = {"question": question, "history": history, "scope": scope, "report": candidate.answer,
                    "results": [{"id": ids[0], "columns": fact["columns"], "rows": fact["rows"]}
@@ -104,7 +107,8 @@ async def review(question: str, history: list[dict], scope: dict, candidate: Rev
     else:
         payload = {"question": question, "history": history, "schema": catalog.describe(),
                    "result": candidate.facts[0], "report": candidate.answer}
-    content = await ask([{"role": "system", "content": report.AUDIT if investigating else AUDIT},
+    audit = rates.AUDIT + metric.definition if metric else report.AUDIT if investigating else AUDIT
+    content = await ask([{"role": "system", "content": audit},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
     try:
         decision = Decision.model_validate_json(content)
@@ -135,7 +139,7 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolReg
         Tool("execute_sql", "查询 Olist 数据。仅限单条只读 SQLite 查询，最多 30 行 12 列", Query, query,
              retry_on_timeout=False),
         Tool("clarify_analysis", "缺少口径或数据时向用户澄清", Clarification, clarify, evidence=False),
-        dataset_version=catalog.version, planner=investigation.plan, schedule=sales.schedule, verifier=verify,
+        dataset_version=catalog.version, planner=investigation.plan, schedule=investigation.schedule, verifier=verify,
         remember=investigation.remember,
         reviewer=partial(review, catalog=catalog) if semantic_review else None,
     )

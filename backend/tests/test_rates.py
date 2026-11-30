@@ -1,0 +1,76 @@
+"""比率调查核对用户假设、统计粒度和各组贡献。"""
+
+from fractions import Fraction
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import AsyncMock
+
+from app.memory.session import Session
+from app.olist import rates
+from app.olist.agent import PROMPT, olist_registry
+from app.olist.investigation import plan
+from app.runtime.agent import Agent
+from app.tools.base import NeedsInput
+from tests.test_olist import APPROVED, SAMPLE, fixture
+
+
+def goal(mode="late", direction="up", focus=None):
+    return {"content": json.dumps({"mode": mode, "direction": direction, "target": "08", "focus": focus or []})}
+
+
+class RateTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.model = AsyncMock()
+
+    def agent(self, lines, **changes):
+        catalog = fixture(self.directory / "orders.db", orders="\n".join([SAMPLE["orders"].splitlines()[0], *lines]),
+                          customers="customer_id,customer_unique_id,customer_state\nx,u,SP\ny,v,RJ", **changes)
+        return Agent(self.model, olist_registry(catalog), PROMPT,
+                     session=Session("比率", catalog.version, self.directory / "session.db"))
+
+    def deliveries(self):
+        return self.agent([
+            "a,x,delivered,2018-07-01,2018-07-04,2018-07-03",
+            "b,x,delivered,2018-07-02,2018-07-03 15:00:00,2018-07-03",
+            "c,y,delivered,2018-07-03,2018-07-03,2018-07-04",
+            "d,x,delivered,2018-08-01,2018-08-05,2018-08-03",
+            "e,y,delivered,2018-08-02,2018-08-04,2018-08-03",
+            "f,y,delivered,2018-08-03,2018-08-03,2018-08-03",
+            "g,y,delivered,2018-08-03,,2018-08-03",
+            "h,y,canceled,2018-08-03,2018-08-05,2018-08-03",
+        ])
+
+    async def test_delivery_offset_and_reconciliation(self):
+        self.model.chat.side_effect = [goal(), APPROVED]
+        agent = self.deliveries()
+        events = []
+        result = await agent.run("查一下 2018 年 8 月物流延迟率为何上升？", on_event=events.append)
+        self.assertEqual((result.status, result.calls), ("completed", 3), result.answer)
+        self.assertEqual([e.data["code"] for e in events if e.kind == "plan.revised"],
+                         ["rate_confirmed", "rate_offset"])
+        self.assertIn("1/3（33.333%）→ 2/3（66.667%）", result.answer)
+        self.assertIn("样本构成变化贡献 -16.667 个百分点，组内比率变化贡献 +50.000", result.answer)
+        memory = agent.session.read(1)[2]
+        self.assertTrue(memory["findings"]["direction_confirmed"])
+        self.assertEqual((await plan("那七月呢？", [], memory, AsyncMock()))["mode"], "late")
+        evidence = list(result.evidence)
+        evidence[1]["data"]["rows"][0][1] += 1
+        scope = {**memory["goal"], "baseline": None}
+        self.assertEqual(rates.verify(scope, evidence).code, "rate_mismatch")
+
+    async def test_wrong_direction_and_unsupported_dimensions(self):
+        self.model.chat.side_effect = [goal(direction="down"), APPROVED]
+        result = await self.deliveries().run("为什么 8 月延迟率下降了？")
+        self.assertEqual((result.status, result.calls), ("completed", 1))
+        self.assertIn("未出现预期的下降", result.answer)
+        with self.assertRaises(NeedsInput):
+            await plan("调查 8 月延迟率上升原因", [], {}, AsyncMock(return_value=goal(focus=["buyers"])["content"]))
+
+    def test_new_and_disappearing_groups_have_no_invented_rate_effect(self):
+        rows = [["2018-07", 5, 2, 1], ["2018-08", 4, 3, 1]]
+        self.assertEqual(rates.components(rows, [["SP", 5, 2, 0, 0], ["RJ", 0, 0, 4, 3]]),
+                         [("SP", Fraction(-2, 5), 0), ("RJ", Fraction(3, 4), 0)])
+        self.assertEqual(rates.components(rows, [["SP", 5, 2, 0, 0], ["SP", 0, 0, 4, 3]]), [])

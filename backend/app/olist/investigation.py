@@ -10,29 +10,47 @@ from app.planner.periods import month_mentions
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
-from . import sales
+from . import rates, sales
 from .periods import MONTH, follow_periods, resolve_periods
 
 
 class Goal(Arguments):
-    mode: Literal["decline", "sql", "clarify"]
+    mode: Literal["decline", "late", "sql", "clarify"]
+    direction: Literal["up", "down"] | None = None
     target: str | None = Field(default=None, pattern=MONTH)
     baseline: str | None = Field(default=None, pattern=MONTH)
-    focus: list[Literal["categories", "buyers", "regions"]] = Field(default_factory=list, max_length=3)
+    focus: list[Literal["categories", "buyers", "regions", "basket"]] = Field(default_factory=list, max_length=3)
+
+    def check(self):
+        if self.mode in rates.METRICS:
+            if not self.direction or not set(self.focus) <= rates.LABELS.keys():
+                raise NeedsInput("请确认比率变化方向和调查维度，支持按买家州或订单件数调查。")
+        elif "basket" in self.focus:
+            raise NeedsInput("请确认销售调查维度，支持品类、新老买家或买家州。")
+        self.focus = list(dict.fromkeys(self.focus))
 
 
 class SavedGoal(Goal):
-    mode: Literal["decline"]
+    mode: Literal["decline", "late"]
     target: str = Field(pattern=MONTH)
     baseline: str = Field(pattern=MONTH)
     lag: int | None = Field(ge=1, le=99)
 
 
+def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
+    if scope["mode"] in rates.METRICS:
+        return rates.schedule(scope, evidence, gaps)
+    return sales.schedule(scope, evidence, gaps)
+
+
 def remember(scope: dict, evidence: list[dict]) -> dict:
-    if scope["mode"] != "decline":
+    if scope["mode"] == "sql":
         return {}
     rows = evidence[0]["data"]["rows"]
     goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
+    if scope["mode"] in rates.METRICS:
+        return {"goal": goal, "metric": scope["mode"], "population": rates.METRICS[scope["mode"]].definition,
+                "findings": {"direction_confirmed": rates.matches(scope, rows)}, "evidence_ids": [1]}
     volume, price = sales.effects(rows)
     return {"goal": goal, "metric": "goods_cents", "population": "delivered",
             "findings": {"sales_down": rows[1][3] < rows[0][3], "volume_down": volume < 0,
@@ -41,19 +59,22 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
 
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
+全站物流延迟率（按下单月，已签收且两日期完整，实际送达日晚于预计日）的变化原因用 late。
+比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
+例如 {"mode":"late","direction":"up","target":"08","baseline":null,"focus":[]}。
 两个时期必须为月份。target 为调查月份，baseline 为基准月份，未明确基准时填 null 表示上个月。
 月份按 YYYY-MM 或 MM 输出。用户只写八月时 target="08"，程序自动查找最近有数据的同月，绝不因年份省略而澄清。
 未给出比较基准时系统按上月比较，不需要向用户确认。同比为去年同月，N 个月前从目标月倒推。
-focus 列出用户明确要求检查的维度，品类 categories、新老买家 buyers、买家州 regions，否则为空数组。
+销售调查 focus 列出用户明确要求检查的维度，品类 categories、新老买家 buyers、买家州 regions，否则为空数组。
 例如 {"mode":"decline","target":"08","baseline":null,"focus":[]}。
 缺目标月、比较方向不清或要求凭交易记录证明业务因果时返回 {"mode":"clarify"}。
-普通统计、不同指标、含运费、限定区域或品类、周或季度、增长分析、要求仅看某维度等不同口径，
+普通统计、不同指标、含运费、限定区域或品类、周或季度、销售额增长、未支持的维度等不同口径，
 必须返回 {"mode":"sql"} 交给常规分析。不要忽略用户筛选范围。"""
 
 
 def candidate(question: str) -> bool:
-    return bool(re.search(r"销售额|商品额|成交额|营收|GMV", question, re.I)
-                and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|分析.*[跌降]|[跌降].*分析", question))
+    return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率", question, re.I)
+                and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|分析.*[跌降升涨]|[跌降升涨].*分析", question))
 
 
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
@@ -61,14 +82,15 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
     mentions = month_mentions(question)
     if "goal" in previous:
         try:
-            saved = SavedGoal.model_validate(previous["goal"]).model_dump()
+            saved = SavedGoal.model_validate(previous["goal"])
+            saved.check()
         except ValidationError:
             raise NeedsInput("保存的调查范围无效，请新建会话。") from None
-        follow = follow_periods(question, mentions, saved)
+        follow = follow_periods(question, mentions, saved.model_dump())
         if follow:
             return follow
         previous = {}
-    if not (candidate(question) or previous.get("mode") == "decline" or
+    if not (candidate(question) or previous.get("mode") in {"decline", *rates.METRICS} or
             (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and
              re.fullmatch(r"(?:改为|换成|那)?[\d年月一二三四五六七八九十\s-]+[呢？?。]*", question))):
         return ordinary
@@ -83,4 +105,5 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         return ordinary
     if goal.mode == "clarify":
         raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
+    goal.check()
     return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline)}
