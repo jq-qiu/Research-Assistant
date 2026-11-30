@@ -11,7 +11,7 @@ from app.planner.periods import month_mentions
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
-from .periods import MONTH, periods_sql, resolve_periods
+from .periods import MONTH, follow_periods, periods_sql, resolve_periods
 
 
 EXAMPLE = "帮我调查一下为什么 8 月销售额下降了。"
@@ -25,6 +25,24 @@ class Goal(Arguments):
     target: str | None = Field(default=None, pattern=MONTH)
     baseline: str | None = Field(default=None, pattern=MONTH)
     focus: list[Literal["categories", "buyers", "regions"]] = Field(default_factory=list, max_length=3)
+
+
+class SavedGoal(Goal):
+    mode: Literal["decline"]
+    target: str = Field(pattern=MONTH)
+    baseline: str = Field(pattern=MONTH)
+    lag: int | None = Field(ge=1, le=99)
+
+
+def remember(scope: dict, evidence: list[dict]) -> dict:
+    if scope["mode"] != "decline":
+        return {}
+    rows = evidence[0]["data"]["rows"]
+    goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
+    volume, price = effects(rows)
+    return {"goal": goal, "metric": "goods_cents", "population": "delivered",
+            "findings": {"sales_down": rows[1][3] < rows[0][3], "volume_down": volume < 0,
+                         "order_value_down": price < 0}, "evidence_ids": [1]}
 
 
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
@@ -46,11 +64,20 @@ def candidate(question: str) -> bool:
 
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
     ordinary = {"mode": "sql", "question": question}
-    if not (candidate(question) or previous.get("mode") == "decline" or
-            (len(history) >= 2 and candidate(history[-2]["content"]) and
-             re.search(r"月|^\d{4}-\d{2}", question))):
-        return ordinary
     mentions = month_mentions(question)
+    if "goal" in previous:
+        try:
+            saved = SavedGoal.model_validate(previous["goal"]).model_dump()
+        except ValidationError:
+            raise NeedsInput("保存的调查范围无效，请新建会话。") from None
+        follow = follow_periods(question, mentions, saved)
+        if follow:
+            return follow
+        previous = {}
+    if not (candidate(question) or previous.get("mode") == "decline" or
+            (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and
+             re.fullmatch(r"(?:改为|换成|那)?[\d年月一二三四五六七八九十\s-]+[呢？?。]*", question))):
+        return ordinary
     payload = {"question": question, "history": history, "previous": previous, "explicit_months": mentions}
     content = await ask([{"role": "system", "content": PLAN},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])

@@ -36,6 +36,38 @@ def earlier(month: str, lag: int) -> str:
     return f"{year:04d}-{index + 1:02d}"
 
 
+def follow_periods(question: str, mentions: list[str], previous: dict) -> dict | None:
+    """只继承明确的时间追问。指标、筛选或粒度变化交回常规规划。"""
+    text = "".join(question.split()).strip("，。？！?!、")
+    text = re.sub(r"^(?:那|那么|再|继续|请|帮我|换成|改成|改为|换到|看下|看看|看|调查|对比|用|如果是|如果|，)+", "", text)
+    text = re.sub(r"(?:呢|如何|怎么样|的情况|试试|吧|，)+$", "", text)
+    target, baseline, lag = previous["target"], previous["baseline"], previous["lag"]
+    if text in {"上月", "上个月", "前一个月"}:
+        target = earlier(target, 1)
+    elif text in {"同比", "环比", "去年同期"} or re.fullmatch(
+            r"(?:和|跟|比|与)?[\d零一二两三四五六七八九十百]+个月前(?:比|比较|相比|对比)?", text):
+        lag = relative_months(text)
+        if not lag:
+            return None
+    elif len(mentions) == 1:
+        month = mentions[0]
+        value = month if "-" in month else f"{target[:4]}-{month}"
+        date = r"(?:\d{4}年)?(?:\d{1,2}|[一二三四五六七八九十]+)月|\d{4}-\d{2}"
+        if re.fullmatch(date, text):
+            target = value
+        elif re.fullmatch(rf"(?:和|跟|比|与|基准月改为|基准换成)(?:{date})(?:比|比较|相比|对比)?", text):
+            baseline, lag = month, None
+        else:
+            return None
+    else:
+        return None
+    if lag:
+        baseline = earlier(target, lag)
+    if target == baseline:
+        raise NeedsInput("调查月与基准月相同，请明确另一个月份。")
+    return {**previous, "target": target, "baseline": baseline, "lag": lag}
+
+
 def resolve_periods(question: str, mentions: list[str], target: str | None,
                     baseline: str | None) -> dict:
     lag = relative_months(question)
@@ -69,5 +101,7 @@ def periods_sql(scope: dict) -> str:
         old = f"(CAST(substr(m,1,4) AS INTEGER)-('{base}'>=substr(m,6,2)))||'-{base}'"
     else:
         old = f"'{base}'"
+    # 固定年月不读目标表，避免无列读取触发只读执行器的表权限检查。
+    source = "" if base and "-" in base else " FROM target"
     return f"""WITH target AS (SELECT {new} AS m),
-    periods AS (SELECT 0 AS seq, {old} AS month FROM target UNION ALL SELECT 1, m FROM target)"""
+    periods AS (SELECT 0 AS seq, {old} AS month{source} UNION ALL SELECT 1, m FROM target)"""

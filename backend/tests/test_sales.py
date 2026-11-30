@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock
 
+from app.memory.session import Session
 from app.olist.agent import PROMPT, olist_registry
 from app.olist.report import verify_sales
 from app.olist.sales import EXAMPLE, Goal, effects, plan, schedule
@@ -68,6 +69,34 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
             await plan("调查 8 月销售额同比和环比下降原因", [], {}, ask)
         scope = await plan("调查 8 月比两个月前销售额下降原因", [], {}, ask)
         self.assertEqual((scope["target"], scope["lag"]), ("08", 2))
+
+    async def test_elliptical_followups_outlive_history_and_requery(self):
+        header = SAMPLE["orders"].splitlines()[0]
+        orders = [f"a{m},x,delivered,2017-{m:02d}-03,," for m in range(4, 9)]
+        items = [f"a{m},1,p,s,{m},0" for m in range(4, 9)]
+        catalog = fixture(self.path, orders="\n".join([header, *orders]),
+                          order_items="\n".join([SAMPLE["order_items"].splitlines()[0], *items]))
+        path = self.directory / "sessions.db"
+        self.model.chat.side_effect = [goal(), APPROVED, APPROVED, APPROVED, APPROVED]
+        for question, months in (("调查 2017 年 8 月销售额比两个月前下降原因", ["06", "08"]),
+                                 ("那 7 月呢？", ["05", "07"]), ("那六月呢", ["04", "06"]),
+                                 ("改成和 5 月比", ["05", "06"])):
+            session = Session("连续追问", catalog.version, path)
+            agent = Agent(self.model, olist_registry(catalog), PROMPT,
+                          budget=Budget(max_history_pairs=1), session=session)
+            result = await agent.run(question)
+            self.assertEqual((result.status, result.calls), ("completed", 1), (question, result.answer))
+            rows = result.evidence[0]["data"]["rows"]
+            self.assertEqual([r[0] for r in rows], [f"2017-{m}" for m in months])
+        self.assertEqual(self.model.chat.await_count, 5)
+        memory = session.read(1)[2]
+        self.assertFalse(memory["findings"]["sales_down"])
+        self.assertNotIn("SELECT", str(memory))
+        ask = AsyncMock()
+        for question in ("那6月订单数呢", "7 月物流怎么样", "那 6 月 SP 州呢"):
+            self.assertEqual((await plan(question, [], memory, ask))["mode"], "sql")
+        ask.assert_not_awaited()
+        self.assertEqual((await plan("换成2018年7月", [], memory, ask))["target"], "2018-07")
 
     async def test_price_decline_then_offset_and_detail(self):
         self.model.chat.side_effect = [goal(), APPROVED]
