@@ -268,7 +268,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/api/runs", json=body)).status_code, 422)
         fixture(self.directory / "olist.sqlite3")
         sample = next(d for d in (await self.client.get("/api/datasets")).json() if d["id"] == "olist")
-        self.assertEqual(len(sample["questions"]), 11)
+        self.assertEqual(len(sample["questions"]), 14)
+        self.assertEqual([q[0] for q in sample["questions"][1:4]],
+                         ["调查物流延迟率", "调查 90 天复购率", "调查次月留存率"])
         self.assertEqual(sample["question"], sample["questions"][0][1])
         self.assertEqual(sample["tables"]["orders"]["rows"], 2)
         self.assertNotIn("不应读入原文", str(sample))
