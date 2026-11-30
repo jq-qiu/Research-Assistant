@@ -16,6 +16,20 @@ _EXCLUDE = re.compile(r"(?:排除|除去?|去掉|剔除|不含|不包括|(?:不|
 _ALL = re.compile(r"(所有|全部|每个|各个|每一|各)月份?")
 
 
+def month_mentions(question: str) -> list[str]:
+    """只提取明示的月或年月，年份缺省时由业务模块决定是否允许推断。"""
+    labels = []
+    for match in _DATE.finditer("".join(question.split())):
+        iso_year, iso_month, year, parts = match.groups("")
+        if iso_year:
+            labels.append(f"{iso_year}-{iso_month}")
+            continue
+        for part in re.split("[、,，和及]", parts):
+            number = int(part) if part.isdigit() else _NUMBERS.index(part) + 1
+            labels.append(f"{year}-{number:02d}" if year else f"{number:02d}")
+    return labels
+
+
 def _months(match: re.Match, available: tuple[str, ...]) -> list[str]:
     iso_year, iso_month, year, parts = match.groups("")
     if iso_year:
