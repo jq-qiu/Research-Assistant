@@ -87,6 +87,26 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未覆盖完整观察期", result.answer)
         self.assertEqual(agent.session.read(1), (0, [], {}))
 
+    async def test_retention_uses_calendar_month_across_years(self):
+        agent = self.agent([
+            "a,x,delivered,2017-12-31,,", "b,z,delivered,2018-01-01,,",
+            "c,y,delivered,2018-01-01,,", "d,y,delivered,2018-01-31,,",
+            "e,y,delivered,2018-03-01,,",
+        ])
+        self.model.chat.side_effect = [goal("retention", "down", ["basket"]), APPROVED]
+        result = await agent.run("调查 2018 年 1 月次月留存率下降原因，按订单件数看")
+        self.assertEqual((result.status, result.calls), ("completed", 2), result.answer)
+        self.assertIn("2018-01 比 2017-12，次月留存率变化 -100.000", result.answer)
+        self.assertIn("按订单件数分解", result.answer)
+
+    async def test_retention_excludes_unfinished_next_month(self):
+        agent = self.agent(["a,x,delivered,2018-05-31,,", "b,y,delivered,2018-06-30,,",
+                            "c,z,delivered,2018-07-31,,"])
+        self.model.chat.side_effect = [goal("retention", "down")]
+        result = await agent.run("2018 年 6 月的次月留存率为什么降低了？")
+        self.assertEqual((result.status, result.calls), ("needs_input", 1))
+        self.assertIn("未覆盖完整观察期", result.answer)
+
     async def test_wrong_direction_and_unsupported_dimensions(self):
         self.model.chat.side_effect = [goal(direction="down"), APPROVED]
         result = await self.deliveries().run("为什么 8 月延迟率下降了？")

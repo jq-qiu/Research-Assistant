@@ -41,6 +41,11 @@ def cohort(condition: str) -> str:
 
 CUTOFF = "(SELECT date(MAX(order_purchase_timestamp)) FROM orders WHERE order_status='delivered')"
 METRICS = {
+    "retention": Metric(
+        "次月留存率", "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。"
+        "按首单的买家州和件数分组。",
+        cohort("substr(ts,1,7)=strftime('%Y-%m',first_ts,'start of month','+1 month')"),
+        f"date(p.month||'-01','+2 months')<={CUTOFF}"),
     "repurchase": Metric(
         "90 天复购率", "以首次已签收订单的下单月划分买家，首单后 90 天内再次下单且签收计为复购。"
         "同一时刻的订单不计复购。按首单的买家州和件数分组。",
