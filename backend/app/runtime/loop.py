@@ -126,11 +126,12 @@ class RunGraph:
             self.state.evidence.clear()
             p.history = []
             p.scope = {}
-        elif supplement["text"] and not self.registry.planner:
+        elif supplement["text"] and (not self.registry.planner or not p.steps or self.prepared()):
             # 无范围规划器时无法判断旧指标是否仍属于新问题，补充后重新取证。
             self.state.emit("evidence.invalidated", code="question_changed", count=len(self.state.evidence))
             self.calls = CallHistory()
             self.state.evidence.clear()
+            p.steps = []
         p.supplement = supplement["text"]
         if p.supplement:
             # 旧问题是澄清上下文，不能再当作本次指令中的硬约束。
@@ -153,13 +154,17 @@ class RunGraph:
         if not self.registry.schedule:
             return
         current = self.registry.schedule(p.scope, self.state.evidence, set(p.gaps))
+        if not current:
+            p.steps = []
+            return
         if event == "plan.updated":
             if current == p.steps:
                 return
             # 工具观察改变了任务结构时，生成新版本；仅状态变化不增加版本号。
             if [s["id"] for s in p.steps] != [s["id"] for s in current]:
                 event = "plan.revised"
-                details["code"] = "reversal"
+                added = [s for s in current if s["id"] not in {old["id"] for old in p.steps}]
+                details["code"] = next((s["reason"] for s in added if "reason" in s), "reversal")
         if event in {"plan.created", "plan.revised"}:
             p.version += 1
         if event == "plan.revised":
@@ -169,12 +174,18 @@ class RunGraph:
                 if step["tool"] is None and step["status"] == "ready":
                     step["status"] = "completed"
         p.steps = current
-        # 执行模型只需要动作和依赖状态，证据编号留给审查与追踪。
-        actions = [{k: v for k, v in step.items() if k != "evidence_ids"} for step in current]
-        self.state.messages[0] = {"role": "system", "content": self.prompt +
-                                  "\n本次任务范围 " + json.dumps(p.scope, ensure_ascii=False) +
-                                  "\n当前计划 " + json.dumps(actions, ensure_ascii=False)}
-        self.state.emit(event, revision=p.version, steps=current, **details)
+        # 预填参数只在本地调度，SQL 在执行成功后随计算证据公开。
+        visible = [{k: v for k, v in step.items() if k != "arguments"} for step in current]
+        if not self.prepared():
+            actions = [{k: v for k, v in step.items() if k != "evidence_ids"} for step in visible]
+            self.state.messages[0] = {"role": "system", "content": self.prompt +
+                                      "\n本次任务范围 " + json.dumps(p.scope, ensure_ascii=False) +
+                                      "\n当前计划 " + json.dumps(actions, ensure_ascii=False)}
+        self.state.emit(event, revision=p.version, steps=visible, **details)
+
+    def prepared(self) -> bool:
+        """业务调度器提供完整参数时，直接派发满足依赖的调用，不让模型重新填参。"""
+        return any("arguments" in step for step in self.progress.steps)
 
     def step_policy(self) -> Policy:
         """前置条件不足的工具不向模型开放。修订后只补缺口，权限不得超过原授权。"""
@@ -183,6 +194,8 @@ class RunGraph:
             return self.policy
         blocked = {s["tool"] for s in p.steps if s["status"] == "blocked"}
         ready = {s["tool"] for s in p.steps if s["tool"] and s["status"] == "ready"}
+        if self.prepared():
+            return Policy(frozenset(t.name for t in self.registry if t.name in ready and self.policy.permits(t)))
         return Policy(frozenset(
             tool.name for tool in self.registry
             if self.policy.permits(tool) and tool.name not in blocked
@@ -214,6 +227,13 @@ class RunGraph:
 
     async def decide(self) -> str:
         p, state = self.progress, self.state
+        if self.prepared():
+            calls = [Call(f"step_{s['id']}", s["tool"], json.dumps(s["arguments"], ensure_ascii=False))
+                     for s in p.steps if s["tool"] and s["status"] == "ready"]
+            if not calls:
+                return "verify"
+            p.assistant = {"role": "assistant", "content": None, "tool_calls": [c.as_request() for c in calls]}
+            return "tools"
         if state.turns >= self.budget.max_turns:
             return self.finish("stopped", "turn_limit", "已达到最大模型轮数，未生成最终回答。")
         # 补查命中缺口后直接复审。仅余最后一轮时，把它留给已经具备交付条件的报告。
@@ -235,6 +255,7 @@ class RunGraph:
 
     async def tools(self) -> str:
         p, state = self.progress, self.state
+        prepared = self.prepared()
         _, calls = parse_turn(p.assistant)
         code = "interrupted"
         try:
@@ -245,21 +266,26 @@ class RunGraph:
             if receipts is None:
                 code = "repeated_batch"
                 return self.finish("stopped", code, "本批请求均已有结果或不可重试，已停止重复执行。")
-            state.messages.append(p.assistant)
+            if not prepared:
+                state.messages.append(p.assistant)
             p.assistant = None
             for call, receipt in zip(calls, receipts, strict=True):
-                state.messages.append(call.reply(receipt.content))
+                if not prepared:
+                    state.messages.append(call.reply(receipt.content))
                 if receipt.evidence is not None:
                     if self.registry.dataset_version:
                         receipt.evidence["dataset_version"] = self.registry.dataset_version
                     state.evidence.append(receipt.evidence)
             code = "batch_returned"
         finally:
-            state.emit("turn.finished", stage="agent", batch_size=len(calls), code=code)
+            if not prepared:
+                state.emit("turn.finished", stage="agent", batch_size=len(calls), code=code)
         self.refresh_steps("plan.updated")
         for receipt in receipts:
             if receipt.question is not None:
                 return self.finish("needs_input", "clarification", receipt.question)
+            if prepared and receipt.error:
+                return self.finish("failed", receipt.error, "计划查询未完成，无法核对全部证据。请检查执行记录。")
         return "decide"
 
     async def verify(self) -> str:

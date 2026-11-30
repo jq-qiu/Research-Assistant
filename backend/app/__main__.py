@@ -36,7 +36,7 @@ def display(event: Event) -> None:
     elif event.kind == "checkpoint.replayed":
         print(prefix, "任务已经结束，读取原有结果", event.run_id)
     elif event.kind in {"plan.created", "plan.revised"}:
-        steps = "、".join(f"{_STEPS[s['id']]}（{_STATUS[s['status']]}）" for s in data["steps"])
+        steps = "、".join(f"{s.get('label') or _STEPS[s['id']]}（{_STATUS[s['status']]}）" for s in data["steps"])
         reason = "，发现趋势反转" if data.get("code") == "reversal" else ""
         print(prefix, f"计划第 {data['revision']} 版{reason}", steps)
     elif event.kind == "evidence.reused":
