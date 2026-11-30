@@ -2,12 +2,20 @@
 
 import re
 
+from app.planner.periods import month_mentions
 from app.tools.base import NeedsInput
 
 
 MONTH = r"^(?:[1-9][0-9]{3}-)?(?:0[1-9]|1[0-2])$"
 _NUMBERS = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
 _LAG = re.compile(r"(\d+|[零一二两三四五六七八九十百]+)个?月(?:以|之)?前")
+_DATE = r"(?:\d{4}年)?(?:\d{1,2}|[一二三四五六七八九十]+)月|\d{4}-\d{2}"
+_COMPARISON = r"(?:同比|环比|去年同期|上年同期|(?:和|跟|比|与)?(?:上个?月|[\d零一二两三四五六七八九十百]+个?月前)(?:比|比较|相比|对比)?)"
+
+
+def explicit_months(question: str) -> list[str]:
+    # “比 2 月前”中的 2 是偏移量，不能同时用作 2 月。
+    return month_mentions(_LAG.sub("", "".join(question.split())))
 
 
 def relative_months(question: str) -> int | None:
@@ -39,31 +47,34 @@ def earlier(month: str, lag: int) -> str:
 def follow_periods(question: str, mentions: list[str], previous: dict) -> dict | None:
     """只继承明确的时间追问。指标、筛选或粒度变化交回常规规划。"""
     text = "".join(question.split()).strip("，。？！?!、")
-    text = re.sub(r"^(?:那|那么|再|继续|请|帮我|换成|改成|改为|换到|看下|看看|看|调查|对比|用|如果是|如果|，)+", "", text)
+    text = re.sub(r"^(?:那么|那|再|继续|请|帮我|换成|改成|改为|换到|看下|看看|看|调查|对比|用|如果是|如果|，)+", "", text)
     text = re.sub(r"(?:呢|如何|怎么样|的情况|试试|吧|，)+$", "", text)
     target, baseline, lag = previous["target"], previous["baseline"], previous["lag"]
     if text in {"上月", "上个月", "前一个月"}:
         target = earlier(target, 1)
-    elif text in {"同比", "环比", "去年同期"} or re.fullmatch(
-            r"(?:和|跟|比|与)?[\d零一二两三四五六七八九十百]+个月前(?:比|比较|相比|对比)?", text):
+    elif re.fullmatch(_COMPARISON, text):
         lag = relative_months(text)
         if not lag:
             return None
     elif len(mentions) == 1:
         month = mentions[0]
         value = month if "-" in month else f"{target[:4]}-{month}"
-        date = r"(?:\d{4}年)?(?:\d{1,2}|[一二三四五六七八九十]+)月|\d{4}-\d{2}"
-        if re.fullmatch(date, text):
+        if re.fullmatch(_DATE, text):
             target = value
-        elif re.fullmatch(rf"(?:和|跟|比|与|基准月改为|基准换成)(?:{date})(?:比|比较|相比|对比)?", text):
+        elif re.fullmatch(rf"(?:{_DATE})[，,]?{_COMPARISON}", text):
+            target, lag = value, relative_months(text)
+        elif re.fullmatch(rf"(?:和|跟|比|与|基准月改为|基准换成)(?:{_DATE})(?:比|比较|相比|对比)?", text):
             baseline, lag = month, None
         else:
             return None
+    elif len(mentions) == 2 and re.fullmatch(rf"(?:{_DATE})(?:比|与|和|跟)(?:{_DATE})(?:比|相比|对比)?", text):
+        a, baseline = mentions
+        target, lag = (a if "-" in a else f"{target[:4]}-{a}"), None
     else:
         return None
     if lag:
         baseline = earlier(target, lag)
-    if target == baseline:
+    if target == baseline or (len(baseline) == 2 and target.endswith(baseline) and not lag):
         raise NeedsInput("调查月与基准月相同，请明确另一个月份。")
     return {**previous, "target": target, "baseline": baseline, "lag": lag}
 
@@ -71,6 +82,8 @@ def follow_periods(question: str, mentions: list[str], previous: dict) -> dict |
 def resolve_periods(question: str, mentions: list[str], target: str | None,
                     baseline: str | None) -> dict:
     lag = relative_months(question)
+    if not mentions:
+        raise NeedsInput("请明确调查的目标月份，例如 2018 年 8 月。")
     if len(mentions) == 1:
         target = mentions[0]
         if not lag and re.search("去年|前年|今年|上年|往年|同期", question):

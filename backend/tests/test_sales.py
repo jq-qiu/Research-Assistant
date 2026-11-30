@@ -99,6 +99,21 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
         ask.assert_not_awaited()
         self.assertEqual((await plan("换成2018年7月", [], memory, ask))["target"], "2018-07")
 
+    async def test_same_turn_can_change_both_target_and_comparison(self):
+        memory = {"goal": {"mode": "decline", "target": "2018-07", "baseline": "2018-05", "lag": 2}}
+        ask = AsyncMock()
+        for question, months in (
+            ("那么 6 月同比呢？", ("2018-06", "2017-06")),
+            ("再看 2018 年 1 月比 2 月前", ("2018-01", "2017-11")),
+            ("那 6 月和 3 月比呢？", ("2018-06", "03")),
+            ("改为环比", ("2018-07", "2018-06")),
+        ):
+            scope = await plan(question, [], memory, ask)
+            self.assertEqual((scope["target"], scope["baseline"]), months)
+        ask.assert_not_awaited()
+        with self.assertRaises(NeedsInput):
+            await plan("为什么销售额比两个月前下降？", [], {}, AsyncMock(return_value=goal()["content"]))
+
     async def test_price_decline_then_offset_and_detail(self):
         self.model.chat.side_effect = [goal(), APPROVED]
         result = await self.agent([100, 100], [30, 30, 30]).run(EXAMPLE, on_event=self.events.append)

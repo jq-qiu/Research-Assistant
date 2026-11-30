@@ -6,12 +6,11 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
-from app.planner.periods import month_mentions
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
 from . import rates, sales
-from .periods import MONTH, follow_periods, resolve_periods
+from .periods import MONTH, explicit_months, follow_periods, resolve_periods
 
 
 class Goal(Arguments):
@@ -81,7 +80,7 @@ def candidate(question: str) -> bool:
 
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
     ordinary = {"mode": "sql", "question": question}
-    mentions = month_mentions(question)
+    mentions = explicit_months(question)
     if "goal" in previous:
         try:
             saved = SavedGoal.model_validate(previous["goal"])
