@@ -1,6 +1,7 @@
 """每次运行独享的状态，工具执行结果与外部事件分离。"""
 
 from dataclasses import asdict, dataclass, field
+from sqlite3 import Connection
 from time import monotonic
 from uuid import uuid4
 
@@ -35,6 +36,7 @@ class State:
     session_name: str | None = None
     session_revision: int = 0
     working_memory: dict = field(default_factory=dict)
+    results_db: Connection | None = field(default=None, repr=False)
     question: str = ""
 
     def record_usage(self, usage: TokenUsage, stage: str) -> None:

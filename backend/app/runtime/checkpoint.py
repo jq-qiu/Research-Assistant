@@ -1,5 +1,7 @@
 """按运行隔离本地检查点。相同运行只允许一个进程推进，退出后由 SQLite 释放锁。"""
 
+from hashlib import sha256
+import json
 import sqlite3
 from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
@@ -52,6 +54,8 @@ def account_for_run(directory: Path | None, state: State, resume: bool):
     path = directory / f"{state.run_id}.sqlite3"
     sink = state.sink
     with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS result_blobs (
+                      digest TEXT PRIMARY KEY, body BLOB NOT NULL)""")
         db.execute("""
             CREATE TABLE IF NOT EXISTS run_events (
                 seq INTEGER PRIMARY KEY, turn INTEGER NOT NULL, calls INTEGER NOT NULL,
@@ -79,17 +83,50 @@ def account_for_run(directory: Path | None, state: State, resume: bool):
             sink(event)
 
         state.sink = persist
+        state.results_db = db
         try:
             yield
         finally:
+            state.results_db = None
             state.sink = sink
+
+
+def _pack(state: State, value: str | dict) -> str | dict:
+    """同一运行的大结果只保存一次。快照只引用当前运行库里的不可变内容。"""
+    db = state.results_db
+    if db is None:
+        return value
+    data = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    if len(data) < 2048:
+        return value
+    digest = sha256(data).hexdigest()
+    db.execute("INSERT OR IGNORE INTO result_blobs VALUES (?, ?)", (digest, data))
+    return {"result_blob": digest}
+
+
+def _unpack(state: State, value: str | dict) -> str | dict:
+    if not isinstance(value, dict) or value.keys() != {"result_blob"}:
+        return value
+    db = state.results_db
+    if db is None:
+        raise CheckpointError("没有可用的工具结果库。")
+    digest = value["result_blob"]
+    row = db.execute("SELECT body FROM result_blobs WHERE digest=?", (digest,)).fetchone()
+    if not row or not isinstance(row[0], bytes) or sha256(row[0]).hexdigest() != digest:
+        raise CheckpointError("工具结果缺失或校验失败，请重新发起分析。")
+    return json.loads(row[0])
+
+
+def _messages(state: State, messages: list[dict], transform) -> list[dict]:
+    return [{**m, "content": transform(state, m["content"])} if m["role"] == "tool" else m for m in messages]
 
 
 def snapshot(state: State, calls: CallHistory) -> dict:
     # 只保存恢复所需字段。不要序列化客户端、事件回调、鉴权配置或模型内部推理。
     return {
-        "messages": list(state.messages), "evidence": list(state.evidence),
-        "finished": [[name, args, r.content, r.error] for (name, args), r in calls.finished.items()],
+        "messages": _messages(state, state.messages, _pack),
+        "evidence": [_pack(state, item) for item in state.evidence],
+        "finished": [[name, args, _pack(state, r.content), r.error] for (name, args), r in calls.finished.items()],
         "retry": [list(key) for key in calls.retry],
         "session": state.session_name, "session_revision": state.session_revision,
     }
@@ -98,9 +135,11 @@ def snapshot(state: State, calls: CallHistory) -> dict:
 def restore(state: State, calls: CallHistory, saved: dict) -> None:
     if state.session_name != saved["session"]:
         raise CheckpointError("会话名与原任务不一致，请使用原会话设置。")
-    state.messages = list(saved["messages"])
-    state.evidence = list(saved["evidence"])
+    messages = _messages(state, saved["messages"], _unpack)
+    evidence = [_unpack(state, item) for item in saved["evidence"]]
+    finished = {(name, args): Receipt(_unpack(state, content), error=error)
+                for name, args, content, error in saved["finished"] if error != "needs_input"}
+    state.messages, state.evidence = messages, evidence
     state.session_revision = saved["session_revision"]
-    calls.finished = {(name, args): Receipt(content, error=error)
-                      for name, args, content, error in saved["finished"] if error != "needs_input"}
+    calls.finished = finished
     calls.retry = {tuple(key) for key in saved["retry"]}
