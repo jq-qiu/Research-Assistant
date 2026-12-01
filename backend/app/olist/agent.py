@@ -142,8 +142,8 @@ async def review(question: str, history: list[dict], scope: dict, candidate: Rev
                    "result": candidate.facts[0], "report": candidate.answer}
     audit = rates.AUDIT + metric.definition if metric else report.AUDIT if investigating else AUDIT
     if "prior_period" in scope:
-        audit += ("\n本次是时间追问。prior_period 是上轮已核验的比较范围，lag 为回推月数。"
-                  "沿用上轮指标，核对本轮修改的月份或间隔，仅用本轮数据判断涨跌。")
+        audit += ("\n本次为追问。prior_period 是上轮已核验的比较范围，lag 为回推月数。"
+                  "沿用上轮指标，核对本轮修改的月份、间隔或维度，仅用本轮数据判断涨跌。")
     content = await ask([{"role": "system", "content": audit},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}])
     try:

@@ -77,6 +77,7 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 knowledge 仅提供业务默认口径，不能改变用户的显式范围。口径与调查模式不符时交给 sql。
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
 全站物流延迟率（按下单月，已签收且两日期完整，实际送达日晚于预计日）的变化原因用 late。
+例如“晚到的订单占比增加”“没能按时送达的比例变高”都指延迟率上升。仅问迟到单量时交给 sql，不可偷换成比率。
 差评率变化用 bad_review，按已签收且有有效评分的订单下单月统计，每单最低评分不超过 2 星算差评，其他评分口径交给 sql。
 首次已签收订单下单后 N 天内的复购率变化原因用 repurchase，按首购月划分。days 填用户指定的 1 到 365 整数天，未指定窗口不猜测。
 次月留存率变化原因用 retention，按首购月划分，留存指紧接的自然月仍下单且签收，其他留存定义交给 sql。
@@ -96,8 +97,29 @@ knowledge 仅提供业务默认口径，不能改变用户的显式范围。口�
 
 
 def candidate(question: str) -> bool:
-    return bool(re.search(r"销售额|商品额|成交额|营收|GMV|延迟率|延误率|晚到率|迟到率|逾期率|复购率|次月留存|差评(?:订单)?率", question, re.I)
-                and re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|找出|验证|检验|是否主要|是不是|分析.*[跌降升涨]|[跌降升涨].*分析", question))
+    # 用调查意图触发分类，让规划器依据检索到的口径识别指标，不要求问题包含指标标准名称。
+    return bool(re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|验证|检验|是否主要|是不是|"
+                          r"怎么.{0,8}(?:变|增|降|涨|跌)|(?:分析|解释|找出).*?[跌降升涨增减低高]|"
+                          r"[跌降升涨增减低高].*?(?:分析|解释)|什么导致|什么造成|谁在拉低", question))
+
+
+_DIMENSIONS = {"订单件数": "basket", "件数": "basket", "单多件": "basket", "买家州": "regions",
+               "买家所在州": "regions", "州": "regions", "地区": "regions", "区域": "regions",
+               "品类": "categories", "商品品类": "categories", "新老买家": "buyers", "新老客": "buyers"}
+
+
+def dimension_followup(question: str, saved: SavedGoal) -> dict | None:
+    text = "".join(question.split()).strip("。？！?!")
+    match = re.fullmatch(
+        r"(?:那|那么)?(?:再|继续|请)?(?:换成|改成|改为|换个角度)?(?:按|从|看)"
+        r"(.{1,8}?)(?:维度|角度)?(?:来)?(?:拆分|拆解|拆|分组|分解|分析|看看|看|比较)?(?:一下|下)?(?:呢|吧)?", text)
+    if not match or match[1] not in _DIMENSIONS:
+        return None
+    axis = _DIMENSIONS[match[1]]
+    # 更换维度时不把上一轮的候选因素带回查询计划。
+    saved.focus, saved.hypotheses, saved.major = [axis], [], False
+    saved.check()
+    return saved.model_dump()
 
 
 def follow_goal(question: str, previous: dict) -> dict | None:
@@ -106,7 +128,8 @@ def follow_goal(question: str, previous: dict) -> dict | None:
         saved.check()
     except (KeyError, ValidationError):
         raise NeedsInput("保存的调查范围无效，请新建会话。") from None
-    return follow_periods(question, explicit_months(question), saved.model_dump())
+    return (follow_periods(question, explicit_months(question), saved.model_dump())
+            or dimension_followup(question, saved))
 
 
 def scope_only(question: str, previous: dict) -> bool:
@@ -126,7 +149,7 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         if follow:
             metric = "商品销售额" if follow["mode"] == "decline" else rates.metric_for(follow).name
             prior = {k: previous["goal"][k] for k in ("target", "baseline", "lag")}
-            return {**follow, "knowledge": OLIST.search(metric), "prior_period": prior}
+            return {**follow, "knowledge": OLIST.search(metric + "。" + question), "prior_period": prior}
         previous = {}
     if not (candidate(question) or previous.get("mode") in {"decline", *rates.METRICS} or
             (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and
@@ -144,6 +167,9 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         return ordinary
     if goal.mode == "clarify":
         raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
+    if goal.mode == "late" and re.search("多少单|单量|订单数|更多订单|订单数量", question) and not re.search(
+            "比例|比率|占比|率|百分比", question):
+        raise NeedsInput("请确认要调查延迟订单数还是延迟订单占比，并注明月份。")
     goal.major = bool(re.search("主要|主因|一半|半数", question))
     if goal.major and not goal.hypotheses and re.search("是否|是不是|验证|检验", question):
         raise NeedsInput("请明确待验证的主要因素，例如订单量、客单价、地区构成或州内比率。")
