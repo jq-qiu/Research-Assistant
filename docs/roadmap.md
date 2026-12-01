@@ -59,7 +59,7 @@
 
 5. **端到端演示**。已接入[本地工作台](../README.md#本地工作台)。参考 [OpenCode 提交与等待分离](https://github.com/anomalyco/opencode/blob/dev/packages/protocol/src/groups/session.ts#L402)和 [LangGraph 的事件续读协议](https://docs.langchain.com/langsmith/agent-server-api/thread-runs/join-run-stream)，在现有 Agent 外管理单进程后台任务。使用 [FastAPI 的 SSE 支持](https://fastapi.tiangolo.com/tutorial/server-sent-events/)推送进度。刷新页面只读 SQLite 事件，明确继续才恢复计算。[回归测试](../backend/tests/test_api.py)覆盖双订阅、取消、重启、模型错误和补充问题。
 6. **研究分支**。先从附件查指标口径，授权后再搜索公开资料，分别核验计算证据和方法出处。先验证单 Agent，再决定是否增加研究子 Agent。
-7. **上下文、MCP、Skill 与记忆**。根据长任务用量和耗时评测决定何时增加摘要压缩和大结果外置。将一个聚合工具接入 MCP，按需加载指标归因方法，按项目记录用户确认的业务口径。
+7. **上下文、MCP、Skill 与记忆**。已接入本地业务知识检索、确定性时间追问、查询分页和检查点大结果外置。[实测记录](investigation-evaluation.md)说明当前工具延迟和 Token 变化。后续依据跨客户端工具复用需求评估 MCP，依据任务可并行性评估多 Agent。
 8. **评测与交付**。固定数据版本和调用预算，用未参与开发的样例比较固定计划和动态规划，记录正确率、重复执行次数、引用支持率、延迟与模型消耗。
 
 ### 工作台的数据与会话
