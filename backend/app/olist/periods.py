@@ -44,6 +44,47 @@ def earlier(month: str, lag: int) -> str:
     return f"{year:04d}-{index + 1:02d}"
 
 
+def comparison_pair(question: str, mentions: list[str], target: str | None, baseline: str | None,
+                    lag: int | None) -> tuple[str, str]:
+    """检查月份角色，省略基准年份时取调查月之前最近一次出现的该月。"""
+    if len(mentions) != 2 or not target or not baseline:
+        raise NeedsInput("请明确一个调查月和一个比较基准月。")
+    text = "".join(question.split())
+    first, second = mentions
+    dates = list(re.finditer(_DATE, text))
+    if len(dates) == 2:
+        prefix = text[:dates[0].start()]
+        middle = text[dates[0].end():dates[1].start()]
+        if re.search(r"(?:相比于?|相较于?|较|从|基准月为)$", prefix) or re.match("到|至", middle):
+            first, second = second, first
+        elif not re.search("比|较", middle) and "比" not in text[dates[1].end():]:
+            # 无明确语序时只允许唯一、可核对的角色分配。
+            if target.endswith(second) and baseline.endswith(first):
+                first, second = second, first
+    if target[-2:] != first[-2:] or baseline[-2:] != second[-2:]:
+        raise NeedsInput("模型识别的调查月与基准月不一致，请分别明确两个月份。")
+    if re.search("去年|上年|前年|今年", text) and not lag:
+        if ("-" in first and "-" not in second and first == mentions[0] and
+                len(dates) == 2 and re.search("(?:去年|上年|前年)$", middle)):
+            years = 2 if middle.endswith("前年") else 1
+            second = f"{int(first[:4]) - years:04d}-{second}"
+        else:
+            raise NeedsInput("请明确两个比较月份的年份。")
+    if "-" in first and "-" not in second:
+        if first[-2:] == second and lag is None:
+            raise NeedsInput("两个月份相同，请明确基准年份或说明是否同比。")
+        distance = (int(first[-2:]) - int(second)) % 12 or 12
+        second = earlier(first, distance)
+    if "-" in second and "-" not in first:
+        raise NeedsInput("只指定了基准年份，请补充调查年份。")
+    if first == second or ("-" in first and first < second):
+        raise NeedsInput("请提供早于调查月的比较基准。")
+    if lag and (earlier(first, lag) != second if "-" in first else
+                ((int(first) - int(second)) % 12 or 12) != lag):
+        raise NeedsInput("指定月份和相对时间不一致，请明确基准月。")
+    return first, second
+
+
 def follow_periods(question: str, mentions: list[str], previous: dict) -> dict | None:
     """只继承明确的时间追问。指标、筛选或粒度变化交回常规规划。"""
     text = "".join(question.split()).strip("，。？！?!、")
@@ -90,13 +131,8 @@ def resolve_periods(question: str, mentions: list[str], target: str | None,
             raise NeedsInput("请写明调查和比较的年月，避免混淆年份。")
         baseline = earlier(target, lag) if lag and "-" in target else None
         lag = lag or 1
-    elif mentions:
-        if (len(mentions) != 2 or not target or not baseline or
-                not any(target.endswith(a) and baseline.endswith(b)
-                        for a, b in (mentions, mentions[::-1]))):
-            raise NeedsInput("模型识别的比较月份与问题不一致，请明确调查月与基准月。")
-        if lag and ("-" not in target or not earlier(target, lag).endswith(baseline)):
-            raise NeedsInput("指定月份和相对时间不一致，请明确基准月。")
+    else:
+        target, baseline = comparison_pair(question, mentions, target, baseline, lag)
     if not target or baseline == target:
         raise NeedsInput("请明确调查的月份和比较基准，例如 2018 年 8 月比 7 月。")
     return {"target": target, "baseline": baseline, "lag": lag}

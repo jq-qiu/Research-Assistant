@@ -56,6 +56,20 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsInput):
             await plan("调查 2018 年 8 月比 7 月销售额下降原因", [], {}, ask)
 
+    async def test_comparison_year_and_direction_are_grounded_in_user_input(self):
+        for question, proposed, expected in (
+            ("为什么2018年8月销售额比7月下降？", ("2018-08", "2017-07"), ("2018-08", "2018-07")),
+            ("为什么2018年1月比12月销售额下降？", ("01", "2018-12"), ("2018-01", "2017-12")),
+            ("为什么2018年8月比去年7月销售额下降？", ("08", "07"), ("2018-08", "2017-07")),
+            ("相较于2017年7月，为什么2018年8月销售额下降？", ("08", "07"), ("2018-08", "2017-07")),
+            ("调查8月比7月销售额下降原因", ("2017-08", "2016-07"), ("08", "07")),
+        ):
+            scope = await plan(question, [], {}, AsyncMock(return_value=goal(*proposed)["content"]))
+            self.assertEqual((scope["target"], scope["baseline"]), expected)
+        with self.assertRaises(NeedsInput):
+            await plan("为什么2018年8月销售额比7月下降？", [], {},
+                       AsyncMock(return_value=goal("07", "2018-08")["content"]))
+
     async def test_relative_months_and_explicit_year_win_over_history(self):
         ask = AsyncMock(return_value=goal("2018-09", "2018-06")["content"])
         for text, target, baseline in (
