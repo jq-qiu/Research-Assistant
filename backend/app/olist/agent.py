@@ -1,6 +1,7 @@
 """多表查询工具与按列交付的报告。"""
 
 import asyncio
+from dataclasses import replace
 from functools import partial
 import json
 from pathlib import Path
@@ -22,9 +23,6 @@ METRICS = """
 使用以下默认口径，用户明确指定其他范围时按其要求执行。
 已签收仅以 order_status='delivered' 为准，签收时间可能缺失，不能擅自用日期是否存在或当前时间筛订单。
 仅在计算时效、用户明确要求日期完整或指定送达日期区间时才按送达日期过滤。按下单月统计使用 order_purchase_timestamp。
-涉及整单数量约束时，先按全单计数，再筛类别。order_totals.items 和 order_totals.payments 分别是整单商品件数和全部方式的支付笔数。
-例如仅有一笔支付且方式为指定类型，先要求 order_totals.payments=1 再关联 payments 判断类型。
-先按方式过滤再 COUNT 会误纳混合支付。分期期数不是支付笔数。
 按区间分组需要显式限制取值范围。CASE 的 ELSE 会包含零、空值和其他组外值，检查是否需要排除。
 商品额不含运费，金额以分存储，换算雷亚尔除以 100.0。客单价按订单计，跨订单识别买家用 customer_unique_id。
 百分数、百分比和百分率的计算必须先用 100.0 乘分子再除以分母，最后才舍入，数值列不加百分号。
@@ -87,6 +85,14 @@ def single_total(question: str) -> bool:
 
 
 def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
+    checked = verify_results(scope, evidence)
+    if checked.answer and scope.get("knowledge"):
+        sources = "、".join(f"{d['id']} {d['title']}" for d in scope["knowledge"])
+        return replace(checked, answer=checked.answer + "\n口径参考（knowledge.json）" + sources)
+    return checked
+
+
+def verify_results(scope: dict, evidence: list[dict]) -> Review:
     if scope.get("mode") in rates.METRICS:
         return hypotheses.explain(scope, evidence, rates.verify(scope, evidence))
     if scope.get("mode") == "decline":
@@ -117,6 +123,7 @@ async def review(question: str, history: list[dict], scope: dict, candidate: Rev
                                for ids, fact in zip(candidate.sources, candidate.facts, strict=True)]}
     else:
         payload = {"question": question, "history": history, "schema": catalog.describe(),
+                   "knowledge": scope.get("knowledge", []),
                    "result": candidate.facts[0], "report": candidate.answer}
     audit = rates.AUDIT + metric.definition if metric else report.AUDIT if investigating else AUDIT
     content = await ask([{"role": "system", "content": audit},

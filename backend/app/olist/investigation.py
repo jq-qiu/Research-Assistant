@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
+from app.retrieval.business import OLIST
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
@@ -57,6 +58,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
         return {}
     rows = evidence[0]["data"]["rows"]
     goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
+    goal.pop("knowledge", None)
     tests = hypotheses.assess(scope, evidence)
     sources = sorted({1, *(t["source"] for t in tests)})
     checks = [{k: v for k, v in t.items() if k != "value"} for t in tests]
@@ -71,6 +73,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
 
 
 PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生成 SQL。历史只用于解释追问。
+knowledge 仅提供业务默认口径，不能改变用户的显式范围。口径与调查模式不符时交给 sql。
 全站按下单月统计已签收订单商品额（不含运费）下降的原因，用 decline。
 全站物流延迟率（按下单月，已签收且两日期完整，实际送达日晚于预计日）的变化原因用 late。
 差评率变化用 bad_review，按已签收且有有效评分的订单下单月统计，每单最低评分不超过 2 星算差评，其他评分口径交给 sql。
@@ -114,18 +117,21 @@ def scope_only(question: str, previous: dict) -> bool:
 
 
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
-    ordinary = {"mode": "sql", "question": question}
+    knowledge = OLIST.search(question)
+    ordinary = {"mode": "sql", "question": question, "knowledge": knowledge}
     mentions = explicit_months(question)
     if "goal" in previous:
         follow = follow_goal(question, previous)
         if follow:
-            return follow
+            metric = "商品销售额" if follow["mode"] == "decline" else rates.metric_for(follow).name
+            return {**follow, "knowledge": OLIST.search(metric)}
         previous = {}
     if not (candidate(question) or previous.get("mode") in {"decline", *rates.METRICS} or
             (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and
              re.fullmatch(r"(?:改为|换成|那)?[\d年月一二三四五六七八九十\s-]+[呢？?。]*", question))):
         return ordinary
-    payload = {"question": question, "history": history, "previous": previous, "explicit_months": mentions}
+    payload = {"question": question, "history": history, "previous": previous, "explicit_months": mentions,
+               "knowledge": knowledge}
     content = await ask([{"role": "system", "content": PLAN},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
     try:
@@ -150,4 +156,5 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
             if lengths != {goal.days or 90}:
                 raise NeedsInput("请明确一个复购观察窗口，例如首购后 30 天内。")
             goal.days = lengths.pop()
-    return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline)}
+    return {**goal.model_dump(), **resolve_periods(question, mentions, goal.target, goal.baseline),
+            "knowledge": knowledge}
