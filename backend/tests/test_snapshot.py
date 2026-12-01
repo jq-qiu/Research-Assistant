@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock
 
-from app.olist.snapshot import PROMPT, snapshot_registry
+from app.olist.snapshot import snapshot_prompt, snapshot_registry
 from app.runtime.agent import Agent
 from tests.test_olist import fixture
 
@@ -14,7 +14,8 @@ class SnapshotTests(IsolatedAsyncioTestCase):
     async def test_schema_check_precedes_sql(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         model = AsyncMock()
-        agent = Agent(model, snapshot_registry(fixture(directory / "orders.db")), PROMPT)
+        catalog = fixture(directory / "orders.db")
+        agent = Agent(model, snapshot_registry(catalog), snapshot_prompt(catalog))
         for response, expected in [
             ('{"decision":"clarify","feedback":"请提供技师姓名字段"}', "needs_input"),
             ('{"decision":"retry","feedback":"先查询"}', "failed"),

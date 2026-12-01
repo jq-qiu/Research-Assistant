@@ -15,7 +15,7 @@ from app.models.client import ModelClient
 from app.olist.agent import execute_sql
 from app.olist.catalog import Catalog
 from app.runtime.agent import Agent
-from app.olist.snapshot import PROMPT, snapshot_registry
+from app.olist.snapshot import snapshot_prompt, snapshot_registry
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,7 @@ async def run(live):
             for name, question, _, expected in CASES:
                 catalog = catalogs[name]
                 tools = snapshot_registry(catalog)
-                result = await Agent(model, tools, PROMPT).run(question)
+                result = await Agent(model, tools, snapshot_prompt(catalog)).run(question)
                 passed = passes(result, expected)
                 score += passed
                 print(name, "通过" if passed else "未通过", question, "" if passed else
