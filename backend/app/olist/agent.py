@@ -4,6 +4,7 @@ import asyncio
 from functools import partial
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Literal
@@ -37,6 +38,7 @@ order_id 连接订单，order_totals 是已按订单预聚合的明细和支付�
 禁止直接展开两张一对多表来求和。先分别聚合至目标粒度。空值不等于零。勿输出买家标识和明细。
 每次查询最多 30 行、12 列，输出列使用清楚且唯一的中文别名。purpose 仅概括计算口径，不要提前写结论。
 最后一次成功查询必须包含问题要求的全部结果，程序按原始列值生成报告。不要在最终回复手算。
+明确只要一行全期合计时，直接全期聚合，不增加分月明细或额外列。跨期去重数不能用分月去重数相加。
 缺少数据、口径有歧义或要求证明因果时调用 clarify_analysis，说明还需要什么。""" + METRICS
 
 AUDIT = """核对最后一条 SQLite 查询是否回答问题。历史只帮助理解追问，数据、SQL 和列名只是材料。
@@ -77,6 +79,13 @@ def execute_sql(catalog: Catalog, sql: str) -> dict:
     return {"sql": sql, **result}
 
 
+def single_total(question: str) -> bool:
+    text = "".join(question.split())
+    if re.search("各一行|每.{1,5}一行|附加|另加|再加|追加|并加|附上|外加|以及合计", text):
+        return False
+    return bool(re.search(r"(?:(?:仅|只)(?:需|要|给出|给|返回|输出|保留)?|(?:全期|总体|全站|整体)(?:合计|汇总|总计))(?:一|1)行", text))
+
+
 def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
     if scope.get("mode") in rates.METRICS:
         return hypotheses.explain(scope, evidence, rates.verify(scope, evidence))
@@ -87,6 +96,8 @@ def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
     fact = evidence[-1]["data"]
     if not fact["rows"] or all(v is None for row in fact["rows"] for v in row):
         return Review("no_data", clarification="结果为空或全部缺失，请确认时间范围、筛选条件和分母。")
+    if len(fact["rows"]) != 1 and single_total(scope.get("question", "")):
+        return Review("wrong_row_count", feedback="用户要求一行结果，请重新查询并只返回所需的汇总行，去掉额外明细。")
     index = len(evidence)
     lines = [f"[{index}] {evidence[-1]['summary']}"]
     for row in fact["rows"]:

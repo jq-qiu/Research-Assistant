@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
-from app.olist.agent import PROMPT, execute_sql, olist_registry
+from app.olist.agent import PROMPT, execute_sql, olist_registry, single_total
 from app.olist.catalog import load_catalog
 from app.olist.prepare import prepare
 from app.runtime.agent import Agent
@@ -102,6 +102,22 @@ class OlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.evidence[-1]["data"]["tables"], ["order_totals", "orders"])
         self.assertEqual(result.evidence[-1]["dataset_version"], self.catalog.version)
         self.assertIn("verification.failed", [e.kind for e in events])
+
+    async def test_single_total_rejects_extra_groups_before_audit(self):
+        model = AsyncMock()
+        model.chat.side_effect = [
+            request("execute_sql", sql="SELECT order_id FROM orders", purpose="明细"),
+            {"content": "完成"},
+            request("execute_sql", sql="SELECT COUNT(*) AS 订单数 FROM orders", purpose="汇总"),
+            {"content": "完成"}, APPROVED,
+        ]
+        result = await Agent(model, olist_registry(self.catalog), PROMPT).run("统计订单数，全期合计一行。")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertEqual(result.calls, 2)
+        self.assertIn("[2] 汇总", result.answer)
+        self.assertNotIn("明细", result.answer)
+        self.assertFalse(single_total("按月各一行，另加全期合计一行"))
+        self.assertTrue(single_total("只返回 1 行"))
 
     async def test_all_null_needs_input(self):
         model = AsyncMock()
