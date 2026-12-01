@@ -21,6 +21,7 @@ class Goal(Arguments):
     days: int | None = Field(default=None, ge=1, le=365)
     hypotheses: list[str] = Field(default_factory=list, max_length=4)
     major: bool = False
+    probe: bool = False
     target: str | None = Field(default=None, pattern=MONTH)
     baseline: str | None = Field(default=None, pattern=MONTH)
     focus: list[str] = Field(default_factory=list, max_length=3)
@@ -37,6 +38,8 @@ class Goal(Arguments):
                 self.focus.append(factor.rsplit("_", 1)[0])
         if spec.ratio and not self.direction:
             raise NeedsInput("请确认比率的变化方向。")
+        if self.probe and (not spec.ratio or len(set(self.focus)) > 1):
+            raise NeedsInput("剔除重点组复查仅支持比率调查，请指定买家州或订单件数其中一个维度。")
         if set(self.focus) - set(spec.dimensions):
             raise NeedsInput("该指标不支持所选维度，请调整分组。")
         self.focus = list(dict.fromkeys(self.focus))
@@ -79,6 +82,7 @@ knowledge 仅提供业务默认口径，不能改变用户的显式范围。口�
 """ + glossary() + """
 “晚到的订单占比增加”指 late。仅问迟到单量交给 sql，不可偷换成比率。其余口径以指标定义为准。
 比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
+剔除同向贡献最大的组再复查属于比率调查，按指定维度填写 focus。用户指定剔除具体州或某类订单时交给 sql。
 例如 {"mode":"late","direction":"up","target":"08","baseline":null,"focus":[]}。
 用户要求检验某种解释时，用 hypotheses 数组提出可核验的因素，不填写结果。其余情况留空数组。
 商品额检验订单量和客单价。比率检验地区或件数的构成和组内比率。用户提出竞争解释时同时列出，不猜结论。
@@ -108,9 +112,12 @@ def dimension_followup(question: str, saved: SavedGoal) -> dict | None:
         return None
     axis = AXES[match[1]]
     # 更换维度时不把上一轮的候选因素带回查询计划。
-    saved.focus, saved.hypotheses, saved.major = [axis], [], False
+    saved.focus, saved.hypotheses, saved.major, saved.probe = [axis], [], False, False
     saved.check()
     return saved.model_dump()
+
+
+PROBE = r"(?:剔除|去掉|排除)(?:同向)?(?:净)?贡献最大(?:的)?(?:那一?|这)?(?:个)?(?:买家州|州|组|分组|地区)"
 
 
 def follow_goal(question: str, previous: dict) -> dict | None:
@@ -119,6 +126,13 @@ def follow_goal(question: str, previous: dict) -> dict | None:
         saved.check()
     except (KeyError, ValidationError):
         raise NeedsInput("保存的调查范围无效，请新建会话。") from None
+    text = "".join(question.split()).strip("。？！?!")
+    if re.fullmatch(r"(?:那|再|如果)?" + PROBE + r"(?:后|以后)?[，,]?(?:趋势还成立吗|再看看|呢)?", text):
+        saved.probe = True
+        if "州" in text or "地区" in text:
+            saved.focus, saved.hypotheses, saved.major = ["regions"], [], False
+        saved.check()
+        return saved.model_dump()
     return (follow_periods(question, explicit_months(question), saved.model_dump())
             or dimension_followup(question, saved))
 
@@ -163,6 +177,9 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
             "比例|比率|占比|率|百分比", question):
         raise NeedsInput("请确认要调查延迟订单数还是延迟订单占比，并注明月份。")
     goal.major = bool(re.search("主要|主因|一半|半数", question))
+    goal.probe = bool(re.search(PROBE, "".join(question.split())))
+    if not goal.probe and re.search("剔除|去掉|排除", question):
+        return ordinary
     if goal.major and not goal.hypotheses and re.search("是否|是不是|验证|检验", question):
         raise NeedsInput("请明确待验证的主要因素，例如订单量、客单价、地区构成或州内比率。")
     goal.check()

@@ -60,6 +60,30 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsInput):
             await plan("为什么 8 月延迟率上升？", [], {}, AsyncMock(return_value=json.dumps(goal_data)))
 
+    async def test_probe_requeries_and_reconciles_both_months(self):
+        self.model.chat.side_effect = [goal(focus=["regions"]), APPROVED, APPROVED]
+        agent = self.deliveries()
+        await agent.run("调查 8 月物流延迟率为何上升，按买家州拆解")
+        result = await agent.run("那剔除贡献最大的州后，趋势还成立吗？")
+        self.assertEqual((result.status, result.calls), ("completed", 3), result.answer)
+        self.assertIn("组 RJ 后，50.000% → 100.000%，趋势仍成立", result.answer)
+        evidence = list(result.evidence)
+        self.assertIn("s.regions<>'RJ'", evidence[2]["data"]["sql"])
+        scope = {**agent.session.read(1)[2]["goal"], "baseline": "2018-07"}
+        evidence[2]["data"]["rows"][1][2] = 0
+        self.assertEqual(rates.verify(scope, evidence).code, "probe_mismatch")
+
+    def test_dominant_group_triggers_automatic_probe(self):
+        scope = {"mode": "late", "direction": "up", "focus": [], "target": "2018-08",
+                 "lag": 1, "baseline": "2018-07"}
+        evidence = [{"data": {"sql": rates.query(scope), "rows": [["2018-07", 10, 4, 1], ["2018-08", 10, 5, 1]]}},
+                    {"data": {"sql": rates.query(scope, "regions"), "rows": [["甲", 5, 1, 5, 4], ["乙", 5, 3, 5, 1]]}}]
+        probe = rates.schedule(scope, evidence, set())[2]
+        self.assertEqual((probe["id"], probe["depends_on"]), ("probe", ["regions"]))
+        evidence.append({"data": {"sql": probe["arguments"]["sql"],
+                                  "rows": [["2018-07", 5, 3, 1], ["2018-08", 5, 1, 1]]}})
+        self.assertIn("趋势反转", rates.verify(scope, evidence).answer)
+
     async def test_delivery_offset_and_reconciliation(self):
         self.model.chat.side_effect = [goal(), APPROVED]
         agent = self.deliveries()

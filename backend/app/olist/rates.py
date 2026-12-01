@@ -3,6 +3,7 @@
 from fractions import Fraction
 import re
 
+from app.planner.drivers import leading_group
 from app.tools.registry import Review
 
 from .periods import MONTH, periods_sql
@@ -15,21 +16,28 @@ AUDIT = """核对用户问题、scope、报告和本轮汇总证据。只返回 
 核对指标、范围、比较方向和基准，省略年份取最近有签收订单的同月，追问继承 scope 的年月和间隔。
 先比较两期命中数与样本数之比。用户假设与事实不符时，应认可报告纠正前提后停止调查。
 每个维度分别对账，分组结果依次是基期样本数、命中数、目标期样本数、命中数。报告展示贡献最大的部分组。
+若有剔除组的复查证据，按月核对剩余样本数与命中数，允许剔除后趋势反转。
 报告中的百分点使用未舍入的原始比率计算。不同维度相互重叠，不能相加或声称业务因果。
 通过返回 {"decision":"approve","feedback":""}，口径不符时返回 {"decision":"clarify","feedback":"需要确认的问题"}。
 本次口径如下。
 """
 
 
-def query(scope: dict, axis: str | None = None) -> str:
+def query(scope: dict, axis: str | None = None, *, exclude: str | None = None) -> str:
     metric = metric_for(scope)
     source = f"{periods_sql(scope)}, samples AS ({metric.samples})"
-    if axis is None:
+    if axis is not None and axis not in LABELS:
+        raise ValueError("不支持的分组维度")
+    if axis is None or exclude is not None:
+        condition = ""
+        if exclude is not None:
+            if axis is None:
+                raise ValueError("剔除组必须指定维度")
+            value = exclude.replace("'", "''")
+            condition = f" AND s.{axis}<>'{value}'"
         return f"""{source}
         SELECT p.month, COUNT(s.hit) AS n, SUM(s.hit) AS hits, {metric.complete} AS complete
-        FROM periods p LEFT JOIN samples s ON s.m=p.month GROUP BY p.seq,p.month ORDER BY p.seq"""
-    if axis not in LABELS:
-        raise ValueError("不支持的分组维度")
+        FROM periods p LEFT JOIN samples s ON s.m=p.month{condition} GROUP BY p.seq,p.month ORDER BY p.seq"""
     return f"""{source}
     SELECT s.{axis} AS label, SUM(p.seq=0) AS n0, SUM((p.seq=0)*s.hit) AS hits0,
            SUM(p.seq=1) AS n1, SUM((p.seq=1)*s.hit) AS hits1
@@ -73,14 +81,20 @@ def components(rows: list, groups: list) -> list[tuple[str, Fraction, Fraction]]
 
 def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
     metric = metric_for(scope)
-    plan = QueryPlan({**LABELS, "summary": f"核对{metric.name}和样本量"}, evidence)
+    plan = QueryPlan({**LABELS, "summary": f"核对{metric.name}和样本量", "probe": "剔除重点组复查趋势"}, evidence)
     rows = plan.add("summary", query(scope), "summary", [])
     if rows and not problem(rows) and matches(scope, rows):
         for axis in scope["focus"] or ["regions"]:
             groups = plan.add(axis, query(scope, axis), "rate_confirmed", ["summary"])
-            if not groups or scope["focus"]:
+            if not groups:
                 continue
             parts = components(rows, groups)
+            driver = leading_group(rows, groups) if parts else None
+            if driver and driver.comparable and (scope.get("probe") or (
+                    not scope["focus"] and abs(driver.contribution) > abs(rate(rows[1]) - rate(rows[0])))):
+                plan.add("probe", query(scope, axis, exclude=driver.label), "probe_driver", [axis])
+            if scope["focus"]:
+                continue
             # 同一地区内的变化与地区构成变化方向相反，换另一种分组检查。
             if sum(p[1] for p in parts) * sum(p[2] for p in parts) < 0:
                 plan.add("basket", query(scope, "basket"), "rate_offset", [axis])
@@ -110,7 +124,18 @@ def verify(scope: dict, evidence: list[dict]) -> Review:
     if not matches(scope, rows):
         expected = "上升" if scope["direction"] == "up" else "下降"
         lines.append(f"未出现预期的{expected}，停止追查。")
+    drivers = {}
     for step, index, fact in zip(steps[1:], ids[1:], facts[1:], strict=True):
+        if step["id"] == "probe":
+            driver = drivers[step["depends_on"][0]]
+            remaining = fact["rows"]
+            if (problem(remaining) or [r[0] for r in remaining] != [old[0], new[0]]
+                    or tuple((n, hits) for _, n, hits, _ in remaining) != driver.remaining):
+                return Review("probe_mismatch", clarification="剔除后的样本量或命中数无法与原始分组对账。")
+            before, after = map(rate, remaining)
+            trend = "持平" if before == after else "趋势仍成立" if matches(scope, remaining) else "趋势反转"
+            lines.append(f"剔除同向贡献最大的组 {driver.label} 后，{before:.3%} → {after:.3%}，{trend}。[{index}]")
+            continue
         parts = components(rows, fact["rows"])
         if not parts or sum(a+b for _, a, b in parts) != change:
             return Review("rate_mismatch", clarification="分组样本量、命中数或贡献与全站不一致，请检查关联。")
@@ -121,6 +146,9 @@ def verify(scope: dict, evidence: list[dict]) -> Review:
         for label, composition, within in ranked[:3]:
             if (composition + within) * change > 0:
                 lines.append(f"{label} 合计贡献 {points(composition + within)}。")
+        driver = drivers[step["id"]] = leading_group(rows, fact["rows"])
+        if scope.get("probe") and driver and not driver.comparable:
+            lines.append(f"剔除 {driver.label} 后至少一期没有样本，无法复查趋势。")
     if len(facts) > 1:
         lines.append("先改变各组样本占比，再改变组内比率。仅出现一期的组计入构成变化。每个维度最多列出三组，"
                      "不同维度不能相加。贡献只描述差异，无法证明业务因果。")

@@ -29,6 +29,8 @@ def assess(scope: dict, evidence: list[dict]) -> list[dict]:
         confirmed = rates.matches(scope, rows)
         if confirmed:
             for step in rates.schedule(scope, evidence, set())[1:-1]:
+                if step["id"] not in rates.LABELS:
+                    continue
                 i, = step["evidence_ids"]
                 parts = rates.components(rows, evidence[i-1]["data"]["rows"])
                 for suffix, column in (("mix", 1), ("within", 2)):
