@@ -67,6 +67,8 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         result = await agent.run("那剔除贡献最大的州后，趋势还成立吗？")
         self.assertEqual((result.status, result.calls), ("completed", 3), result.answer)
         self.assertIn("组 RJ 后，50.000% → 100.000%，趋势仍成立", result.answer)
+        self.assertIn("1/2 → 1/1", result.answer)
+        self.assertIn("比率变化来自样本数减少", result.answer)
         evidence = list(result.evidence)
         self.assertIn("s.regions<>'RJ'", evidence[2]["data"]["sql"])
         scope = {**agent.session.read(1)[2]["goal"], "baseline": "2018-07"}

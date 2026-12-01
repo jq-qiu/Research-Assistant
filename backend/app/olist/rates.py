@@ -134,7 +134,11 @@ def verify(scope: dict, evidence: list[dict]) -> Review:
                 return Review("probe_mismatch", clarification="剔除后的样本量或命中数无法与原始分组对账。")
             before, after = map(rate, remaining)
             trend = "持平" if before == after else "趋势仍成立" if matches(scope, remaining) else "趋势反转"
-            lines.append(f"剔除同向贡献最大的组 {driver.label} 后，{before:.3%} → {after:.3%}，{trend}。[{index}]")
+            (_, n0, h0, _), (_, n1, h1, _) = remaining
+            lines.append(f"剔除同向贡献最大的组 {driver.label} 后，{before:.3%} → {after:.3%}，{trend}。"
+                         f"剩余命中数/样本数为 {h0:,}/{n0:,} → {h1:,}/{n1:,}。[{index}]")
+            if h0 == h1 and before != after:
+                lines.append(f"两期命中数相同，比率变化来自样本数{'减少' if n1 < n0 else '增加'}。")
             continue
         parts = components(rows, fact["rows"])
         if not parts or sum(a+b for _, a, b in parts) != change:
