@@ -10,7 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
 
 from app.memory.session import Session
 from app.models.client import ModelClient
@@ -18,6 +19,7 @@ from app.olist.agent import PROMPT, olist_registry
 from app.olist.catalog import load_catalog
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
+from evals.monthly_grading import report_error
 
 
 @dataclass(frozen=True)
@@ -31,18 +33,28 @@ class Case:
     drill: bool
     direction: str | None = None
     follow: bool = False
+    days: int | None = None
+
+    def reference(self) -> list[list]:
+        months = [f"2018-{m}" for m in (self.baseline, self.target)]
+        if self.mode == "decline":
+            return [[m, n, n, cents, units] for m, (n, cents, units) in zip(months, self.expected, strict=True)]
+        n, a, k, b = self.expected
+        return [[months[0], n, a, 1], [months[1], k, b, 1]]
 
 
-# 销售按原始明细加总到分。比率依次核对两期的样本数和命中数。
+# 销售按原始商品行独立统计去重订单、总金额（分）、总件数。比率核对两期样本数和命中数。
 CASES = (
     Case("间隔", "调查 2018 年七月的商品额比两个月前下滑的原因。", "decline", "07", "05",
-         (97754469, 86795346), True),
-    Case("间隔", "那六月呢？", "decline", "06", "04", (97353409, 85607786), True, follow=True),
-    Case("间隔", "再看 5 月", "decline", "05", "03", (95335625, 97754469), False, follow=True),
+         ((6749, 97754469, 7810), (6159, 86795346, 6963)), True),
+    Case("间隔", "那六月呢？", "decline", "06", "04",
+         ((6798, 97353409, 7827), (6099, 85607786, 7010)), True, follow=True),
+    Case("间隔", "再看 5 月", "decline", "05", "03",
+         ((7003, 95335625, 8017), (6749, 97754469, 7810)), False, follow=True),
     Case("物流", "2018-08 订单晚到率为何走高？", "late", "08", "07", (6156, 208, 6351, 393), True, "up"),
     Case("物流", "换成六月吧", "late", "06", "05", (6749, 443, 6096, 71), False, "up", True),
     Case("复购", "2018 年三月首购的买家，九十天复购率为何变低？", "repurchase", "03", "02",
-         (6288, 163, 6774, 115), True, "down"),
+         (6288, 163, 6774, 115), True, "down", days=90),
     Case("留存", "调查 5 月新客次月留存下降原因。", "retention", "05", "04",
          (6582, 39, 6506, 34), True, "down"),
     Case("观察期", "调查 2018 年 7 月首购买家次月留存率下降的原因", "retention", "07", "06", (), False, "down"),
@@ -60,19 +72,13 @@ def check(case, result, session, events):
     scope = session.read(1)[2].get("goal", {})
     if scope.get("mode") != case.mode or (case.direction and scope.get("direction") != case.direction):
         return "指标或变化方向不符"
-    rows = result.evidence[0]["data"]["rows"]
-    if [r[0] for r in rows] != [f"2018-{case.baseline}", f"2018-{case.target}"]:
-        return "比较月份不符"
-    actual = tuple(r[3] for r in rows) if case.mode == "decline" else tuple(x for r in rows for x in r[1:3])
-    if actual != case.expected:
-        return f"原始统计量不符 {actual}"
-    if (len(result.evidence) > 1) != case.drill or any(
-        f"[{i}]" not in result.answer for i in range(1, len(result.evidence)+1)
-    ):
-        return "下钻或引用不符"
+    if case.days and scope.get("days") != case.days:
+        return "复购观察天数不符"
+    if (len(result.evidence) > 1) != case.drill:
+        return "下钻与实际涨跌方向不符"
     if case.follow and any(e.kind == "turn.started" and e.data["stage"] == "planner" for e in events):
         return "时间追问重复规划"
-    return ""
+    return report_error(result, case.mode, case.reference(), direction=case.direction, days=case.days)
 
 
 async def run(live: bool):
