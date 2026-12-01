@@ -84,6 +84,30 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
                                   "rows": [["2018-07", 5, 3, 1], ["2018-08", 5, 1, 1]]}})
         self.assertIn("趋势反转", rates.verify(scope, evidence).answer)
 
+    async def test_explicit_recall_across_topics_uses_only_saved_goal(self):
+        self.model.chat.side_effect = [goal(focus=["regions"]), APPROVED, APPROVED]
+        agent = self.deliveries()
+        first = await agent.run("调查 8 月延迟率为何上升，按买家州拆解")
+        self.assertEqual(first.status, "completed")
+        session = agent.session
+        for i in range(1, 7):
+            session.append(i, f"other-{i}", "普通查询", "其他话题的旧答案")
+        self.assertEqual(session.read(4)[2], {})
+        self.assertEqual(set(session.recall("late", 7)), {"goal"})
+        self.assertEqual(session.recall("late", 0), {})
+        self.assertEqual(Session("其他", session.version, session.path).recall("late", 7), {})
+        self.assertEqual(Session(session.name, "其他版本", session.path).recall("late", 7), {})
+        result = await agent.run("沿用之前的物流调查，按订单件数拆一下")
+        self.assertEqual((result.status, result.calls), ("completed", 2), result.answer)
+        self.assertIn("按订单件数分解", result.answer)
+        self.assertIn("2018-08 比 2018-07", result.answer)
+        self.assertNotIn("其他话题", str(self.model.chat.await_args))
+        self.assertEqual(session.read(1)[0], 8)
+        for question in ["恢复之前的复购调查，改为3月", "沿用之前的物流调查，只计算某些州"]:
+            missing = await agent.run(question)
+            self.assertEqual((missing.status, missing.calls), ("needs_input", 0))
+        self.assertEqual(self.model.chat.await_count, 3)
+
     async def test_delivery_offset_and_reconciliation(self):
         self.model.chat.side_effect = [goal(), APPROVED]
         agent = self.deliveries()

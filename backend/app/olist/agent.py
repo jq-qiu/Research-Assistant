@@ -200,6 +200,6 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True,
         *sql_tools(catalog),
         dataset_version=catalog.version, planner=partial(investigation.plan, retriever=retriever),
         schedule=investigation.schedule, verifier=verify,
-        remember=investigation.remember, scope_only=investigation.scope_only,
+        remember=investigation.remember, scope_only=investigation.scope_only, recall_mode=investigation.recall_mode,
         reviewer=partial(review, catalog=catalog) if semantic_review else None,
     )

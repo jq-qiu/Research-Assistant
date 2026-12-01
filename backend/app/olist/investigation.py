@@ -119,6 +119,15 @@ def dimension_followup(question: str, saved: SavedGoal) -> dict | None:
 
 
 PROBE = r"(?:剔除|去掉|排除)(?:同向)?(?:净)?贡献最大(?:的)?(?:那一?|这)?(?:个)?(?:买家州|州|组|分组|地区)"
+RECALL = re.compile(r"^(?:请)?(?:沿用|恢复|回到|复用)(?:之前|以前|上次)(?:的)?(.{1,12}?)调查[，,。]?")
+SAVED_MODES = {spec.name: mode for mode, spec in MEASURES.items()}
+SAVED_MODES.update({"物流": "late", "延迟率": "late", "销售额": "decline", "销售": "decline",
+                    "复购": "repurchase", "留存": "retention", "差评": "bad_review", "差评率": "bad_review"})
+
+
+def recall_mode(question: str) -> str | None:
+    match = RECALL.match("".join(question.split()))
+    return SAVED_MODES.get(match[1]) if match else None
 
 
 def follow_goal(question: str, previous: dict) -> dict | None:
@@ -128,6 +137,12 @@ def follow_goal(question: str, previous: dict) -> dict | None:
     except (KeyError, ValidationError):
         raise NeedsInput("保存的调查范围无效，请新建会话。") from None
     text = "".join(question.split()).strip("。？！?!")
+    if match := RECALL.match(text):
+        if recall_mode(text) != saved.mode:
+            raise NeedsInput("找不到指定的历史调查，请确认指标。")
+        question = text = text[match.end():]
+        if not text:
+            return saved.model_dump()
     if re.fullmatch(r"(?:那|再|如果)?" + PROBE + r"(?:后|以后)?[，,]?(?:趋势还成立吗|再看看|呢)?", text):
         saved.probe = True
         if "州" in text or "地区" in text:
@@ -151,6 +166,9 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
     async def retrieve(text: str) -> list[dict]:
         return await retriever.search(text) if retriever else OLIST.search(text)
 
+    recalling = RECALL.match("".join(question.split()))
+    if recalling and "goal" not in previous:
+        raise NeedsInput("当前会话没有匹配的调查。请确认会话和指标，或明确月份重新发起调查。")
     mentions = explicit_months(question)
     if "goal" in previous:
         follow = follow_goal(question, previous)
@@ -159,6 +177,8 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
             prior = {k: previous["goal"][k] for k in ("target", "baseline", "lag")}
             sources = OLIST.ground(MEASURES[follow["mode"]].source, await retrieve(metric + "。" + question))
             return {**follow, "knowledge": sources, "prior_period": prior}
+        if recalling:
+            raise NeedsInput("恢复历史调查时请只调整月份、比较间隔或分组维度。")
         previous = {}
     knowledge = await retrieve(question)
     ordinary = {"mode": "sql", "question": question, "knowledge": knowledge}

@@ -39,6 +39,7 @@ class ToolRegistry:
                  reviewer: Reviewer | None = None, schedule: Schedule | None = None,
                  dataset_version: str | None = None, compact: Callable[[str], str] | None = None,
                  remember: Callable[[dict, list[dict]], dict] | None = None,
+                 recall_mode: Callable[[str], str | None] | None = None,
                  scope_only: Callable[[str, dict], bool] | None = None,
                  locked_filters: dict[str, str] | None = None):
         self._tools: dict[str, Tool] = {}
@@ -46,6 +47,7 @@ class ToolRegistry:
         self.locked_filters = dict(locked_filters or {})
         self.compact = compact
         self.remember = remember
+        self.recall_mode = recall_mode
         self.scope_only = scope_only
         self.planner = planner
         self.schedule = schedule

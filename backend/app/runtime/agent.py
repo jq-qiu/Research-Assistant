@@ -67,6 +67,9 @@ class Agent:
                     revision, pairs, memory = await asyncio.to_thread(self.session.read, self.budget.max_history_pairs)
                     state.session_revision = revision
                     if not resume and self.registry.remember:
+                        if self.registry.recall_mode and (mode := self.registry.recall_mode(state.question)):
+                            memory = await asyncio.to_thread(self.session.recall, mode, revision)
+                            pairs = []
                         state.working_memory = memory
                 if self.session and not resume:
                     limit = self.budget.max_history_chars

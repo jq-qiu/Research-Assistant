@@ -75,6 +75,18 @@ class Session:
             raise SessionError("会话中的调查范围损坏，请更换会话。") from None
         return rows[0][0], [(r[2], r[3]) for r in rows], memory
 
+    def recall(self, mode: str, revision: int) -> dict:
+        """仅按显式请求找回同一会话与快照上的调查条件，不取旧报告或结论。"""
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT json_extract(content, '$.goal')
+                FROM exchanges JOIN working_memory USING(run_id)
+                WHERE session = ? AND dataset_version = ? AND revision <= ?
+                  AND json_extract(content, '$.goal.mode') = ?
+                ORDER BY revision DESC LIMIT 1
+            """, (self.name, self.version, revision, mode)).fetchone()
+        return {"goal": json.loads(row[0])} if row else {}
+
     def append(self, revision: int, run_id: str, question: str, answer: str, memory: dict | None = None) -> None:
         # 用读历史时的版本号竞争下一条记录，模型请求期间不占用数据库锁。
         values = (self.name, revision + 1, self.version, run_id, question, answer)
