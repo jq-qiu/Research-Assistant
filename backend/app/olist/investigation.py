@@ -82,6 +82,7 @@ PLAN = """从用户的 Olist 问题提取调查目标。只返回 JSON，不生�
 knowledge 仅提供业务默认口径，不能改变用户的显式范围。口径与调查模式不符时交给 sql。
 """ + glossary() + """
 “晚到的订单占比增加”指 late。仅问迟到单量交给 sql，不可偷换成比率。其余口径以指标定义为准。
+新客指首购买家，次月留存下降指 retention、down。复购需另有明确观察天数。
 比率调查必须给 direction，上升为 up，下降为 down。focus 仅含明确要求的买家州 regions、订单件数 basket。
 剔除同向贡献最大的组再复查属于比率调查，按指定维度填写 focus。用户指定剔除具体州或某类订单时交给 sql。
 例如 {"mode":"late","direction":"up","target":"08","baseline":null,"focus":[]}。
@@ -102,6 +103,18 @@ def candidate(question: str) -> bool:
     return bool(re.search(r"为何|为什么|怎么回事|怎么会|原因|调查|诊断|归因|验证|检验|是否主要|是不是|"
                           r"怎么.{0,8}(?:变|增|降|涨|跌)|(?:分析|解释|找出).*?[跌降升涨增减低高]|"
                           r"[跌降升涨增减低高].*?(?:分析|解释)|什么导致|什么造成|谁在拉低", question))
+
+
+def explicit_direction(question: str) -> str | None:
+    """只补充题面明确的单一涨跌方向，否定、反问和多个方向保留澄清。"""
+    text = "".join(question.split())
+    if re.search("没|未|并非|不|是否|还是|没有", text):
+        return None
+    up = bool(re.search("升高|上升|走高|变高|提高|增加|上涨|增长|攀升", text))
+    down = bool(re.search("降低|下降|走低|变低|减少|下跌|下滑|回落", text))
+    if up == down:
+        return None
+    return "up" if up else "down"
 
 
 def dimension_followup(question: str, saved: SavedGoal) -> dict | None:
@@ -198,11 +211,16 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         return ordinary
     if goal.mode == "clarify":
         raise NeedsInput("请明确调查月份和基准月，例如 2018 年 8 月比 7 月。订单数据只能分析变化贡献。")
+    if goal.mode in RATIOS and not goal.direction:
+        goal.direction = explicit_direction(question)
     if goal.mode == "late" and re.search("多少单|单量|订单数|更多订单|订单数量", question) and not re.search(
             "比例|比率|占比|率|百分比", question):
         raise NeedsInput("请确认要调查延迟订单数还是延迟订单占比，并注明月份。")
     goal.major = bool(re.search("主要|主因|一半|半数", question))
-    goal.probe = bool(re.search(PROBE, "".join(question.split())))
+    probe = re.search(PROBE, "".join(question.split()))
+    goal.probe = bool(probe)
+    if probe and probe[0].endswith(("州", "地区")):
+        goal.focus.append("regions")
     if not goal.probe and re.search("剔除|去掉|排除", question):
         return ordinary
     if goal.major and not goal.hypotheses and re.search("是否|是不是|验证|检验", question):

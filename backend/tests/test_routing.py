@@ -9,6 +9,14 @@ from app.tools.base import NeedsInput
 
 
 class RoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_direction_only_inferred_from_unambiguous_change(self):
+        ask = AsyncMock(return_value='{"mode":"retention","target":"05"}')
+        for q, direction in [("为什么5月新买家次月留存率下降了？", "down"), ("调查5月次月留存走高原因", "up")]:
+            self.assertEqual((await plan(q, [], {}, ask))["direction"], direction)
+        for q in ["调查5月留存率上升还是下降", "为什么5月留存没有下降", "调查5月留存率"]:
+            with self.assertRaises(NeedsInput):
+                await plan(q, [], {}, ask)
+
     async def test_alias_and_count_are_not_interchangeable(self):
         ask = AsyncMock(return_value=json.dumps({"mode": "late", "direction": "up"}))
         for q in ["为什么8月晚到的订单占比增加了？", "8月没能按时送达的比例怎么变高了？"]:
