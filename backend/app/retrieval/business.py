@@ -36,6 +36,12 @@ class Index:
         hits.sort(key=lambda hit: (-hit[0], -hit[1], hit[2]["id"]))
         return [{k: doc[k] for k in ("id", "title", "text")} for _, _, doc in hits[:limit]]
 
+    def ground(self, source: str, hits: list[dict]) -> list[dict]:
+        """已确定指标后固定该口径的引用，第二个位置保留相关维度规则。"""
+        item = next(doc for doc in self.documents if doc["id"] == source)
+        primary = {k: item[k] for k in ("id", "title", "text")}
+        return [primary, *[hit for hit in hits if hit["id"] != source][:1]]
+
 
 SOURCE = Path(__file__).resolve().parents[1] / "olist" / "knowledge.json"
 OLIST = Index(json.loads(SOURCE.read_text(encoding="utf-8")))

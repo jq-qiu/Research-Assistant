@@ -1,17 +1,14 @@
 """模型提名待验证因素，程序根据本轮已经对账的贡献计算判定。"""
 
 from dataclasses import replace
-from typing import Literal
 
 from app.tools.registry import Review
 
 from . import rates, sales
 from .report import money
+from .semantics import FACTORS
 
 
-type Factor = Literal["volume", "order_value", "regions_mix", "regions_within", "basket_mix", "basket_within"]
-NAMES = {"volume": "订单量", "order_value": "客单价", "regions_mix": "买家州构成",
-         "regions_within": "州内比率", "basket_mix": "订单件数构成", "basket_within": "同件数组内比率"}
 STATUS = {"supported": "支持", "opposed": "方向相反", "minor": "贡献未达一半",
           "neutral": "没有贡献", "premise_failed": "变化前提不成立，未检验"}
 
@@ -63,5 +60,5 @@ def explain(scope: dict, evidence: list[dict], review: Review) -> Review:
     lines = [review.answer, "", f"假设核验（判据为{rule}）"]
     for test in tests:
         amount = "，贡献 " + test["value"] if "value" in test else ""
-        lines.append(f"{NAMES[test['factor']]} — {STATUS[test['status']]}{amount} [{test['source']}]")
+        lines.append(f"{FACTORS[test['factor']]} — {STATUS[test['status']]}{amount} [{test['source']}]")
     return replace(review, answer="\n".join(lines))

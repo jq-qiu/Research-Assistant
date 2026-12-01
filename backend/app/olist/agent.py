@@ -17,6 +17,7 @@ from app.tools.registry import AskModel, InvalidVerdict, Review, ToolRegistry
 
 from . import hypotheses, investigation, rates, report
 from .catalog import Catalog
+from .semantics import RATIOS, metric_for
 
 
 METRICS = """
@@ -108,7 +109,7 @@ def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
 
 
 def verify_results(scope: dict, evidence: list[dict]) -> Review:
-    if scope.get("mode") in rates.METRICS:
+    if scope.get("mode") in RATIOS:
         return hypotheses.explain(scope, evidence, rates.verify(scope, evidence))
     if scope.get("mode") == "decline":
         return hypotheses.explain(scope, evidence, report.verify_sales(scope, evidence))
@@ -130,7 +131,7 @@ def verify_results(scope: dict, evidence: list[dict]) -> Review:
 
 async def review(question: str, history: list[dict], scope: dict, candidate: Review,
                  ask: AskModel, *, catalog: Catalog) -> Review:
-    metric = rates.metric_for(scope) if scope.get("mode") in rates.METRICS else None
+    metric = metric_for(scope) if scope.get("mode") in RATIOS else None
     investigating = metric is not None or scope.get("mode") == "decline"
     if investigating:
         payload = {"question": question, "history": history, "scope": scope, "report": candidate.answer,

@@ -1,91 +1,16 @@
 """对比两个自然月的比率，先验证方向，再分解人群占比和组内比率的影响。"""
 
-from dataclasses import dataclass
 from fractions import Fraction
 import re
 
 from app.tools.registry import Review
 
 from .periods import MONTH, periods_sql
+from .semantics import DIMENSIONS, RATIO_AXES, metric_for
 from .steps import QueryPlan
 
 
-@dataclass(frozen=True)
-class Metric:
-    name: str
-    definition: str
-    samples: str
-    complete: str = "1"
-
-
-BASKET = """CASE WHEN t.items=1 THEN '单件' WHEN t.items>1 THEN '多件' ELSE '件数未知' END"""
-
-
-def cohort(condition: str) -> str:
-    # 先在全部签收记录中找到每个买家的首单，再筛首购月份。并列首单按订单号选归属。
-    return f"""WITH history AS (
-        SELECT c.customer_unique_id AS buyer, o.order_id, c.customer_state, o.order_purchase_timestamp AS ts,
-               FIRST_VALUE(o.order_purchase_timestamp) OVER w AS first_ts, ROW_NUMBER() OVER w AS seq
-        FROM orders o JOIN customers c USING(customer_id) WHERE o.order_status='delivered'
-        WINDOW w AS (PARTITION BY c.customer_unique_id ORDER BY o.order_purchase_timestamp,o.order_id)
-    ), buyers AS (
-        SELECT buyer, substr(first_ts,1,7) AS m,
-               MAX(CASE WHEN seq=1 THEN customer_state END) AS region,
-               MAX(CASE WHEN seq=1 THEN order_id END) AS first_order,
-               MAX({condition}) AS hit
-        FROM history WHERE substr(first_ts,1,7) IN (SELECT month FROM periods)
-        GROUP BY buyer, substr(first_ts,1,7))
-    SELECT m, COALESCE(region,'未知州') AS regions, {BASKET} AS basket, hit
-    FROM buyers LEFT JOIN order_totals t ON t.order_id=first_order"""
-
-
-CUTOFF = "(SELECT date(MAX(order_purchase_timestamp)) FROM orders WHERE order_status='delivered')"
-
-
-def repurchase(days: int) -> Metric:
-    if type(days) is not int or not 1 <= days <= 365:
-        raise ValueError("复购窗口须为 1 至 365 天")
-    return Metric(
-        f"{days} 天复购率", f"以首次已签收订单的下单月划分买家，首单后 {days} 天内再次下单且签收计为复购。"
-        "同一时刻的订单不计复购。按首单的买家州和件数分组。",
-        cohort(f"unixepoch(ts)>unixepoch(first_ts) AND unixepoch(ts)<=unixepoch(first_ts)+{days}*86400"),
-        f"date(p.month||'-01','+1 month','+{days} days')<={CUTOFF}")
-
-
-def metric_for(scope: dict) -> Metric:
-    if scope["mode"] == "repurchase":
-        return repurchase(scope.get("days") or 90)
-    return METRICS[scope["mode"]]
-
-
-METRICS = {
-    "bad_review": Metric(
-        "差评订单率", "按下单月统计有有效评分的已签收订单。每单取最低评分，1 至 2 星计为差评。",
-        f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
-            {BASKET} AS basket, r.score<=2 AS hit
-            FROM orders o JOIN (
-                SELECT order_id, MIN(review_score) AS score FROM reviews
-                WHERE review_score BETWEEN 1 AND 5 GROUP BY order_id
-            ) r USING(order_id)
-            LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)
-            WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)
-            AND o.order_status='delivered'"""),
-    "retention": Metric(
-        "次月留存率", "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。"
-        "按首单的买家州和件数分组。",
-        cohort("substr(ts,1,7)=strftime('%Y-%m',first_ts,'start of month','+1 month')"),
-        f"date(p.month||'-01','+2 months')<={CUTOFF}"),
-    "repurchase": repurchase(90),
-    "late": Metric(
-        "物流延迟率", "按下单月统计已签收且实际与预计送达日期齐全的订单，实际送达日晚于预计日计为延迟。",
-        f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
-            {BASKET} AS basket, date(o.order_delivered_customer_date)>date(o.order_estimated_delivery_date) AS hit
-            FROM orders o LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)
-            WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)
-            AND o.order_status='delivered' AND date(o.order_delivered_customer_date) IS NOT NULL
-            AND date(o.order_estimated_delivery_date) IS NOT NULL"""),
-}
-LABELS = {"regions": "按买家州分解比率变化", "basket": "按订单件数分解比率变化"}
+LABELS = {key: f"按{DIMENSIONS[key].name}分解比率变化" for key in RATIO_AXES}
 AUDIT = """核对用户问题、scope、报告和本轮汇总证据。只返回 JSON。历史只帮助理解追问。
 核对指标、范围、比较方向和基准，省略年份取最近有签收订单的同月，追问继承 scope 的年月和间隔。
 先比较两期命中数与样本数之比。用户假设与事实不符时，应认可报告纠正前提后停止调查。
