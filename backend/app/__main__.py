@@ -105,6 +105,8 @@ async def main() -> int:
                         help="通用模式使用的执行环境，Docker 需预先构建分析镜像")
     parser.add_argument("--session", help="在本地保存或继续同名会话，要求数据版本一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
+    parser.add_argument("--hybrid-search", action="store_true",
+                        help="仅限 olist，向硅基流动发送问题和业务口径进行向量检索与重排")
     parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
     parser.add_argument("--evidence-out", type=Path, help="通用或多表分析成功后保存证据，多表包含 SQL")
     parser.add_argument("--verification", choices=("hybrid", "rules"), default="hybrid",
@@ -115,6 +117,8 @@ async def main() -> int:
     parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
     parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
     args = parser.parse_args()
+    if args.hybrid_search and args.mode != "olist":
+        parser.error("--hybrid-search 仅适用于 --mode olist")
     if args.mode == "olist" and args.csv:
         parser.error("olist 使用预先导入的数据库，不接受 --csv")
     if args.mode != "olist" and not args.csv:
@@ -142,7 +146,6 @@ async def main() -> int:
             from app.olist.catalog import load_catalog
 
             table = load_catalog()
-            registry = olist_registry(table, semantic_review=hybrid)
             prompt = PROMPT
         elif args.mode == "general":
             from app.tools.general import GENERAL_PROMPT, general_registry
@@ -163,6 +166,12 @@ async def main() -> int:
                 (json_line if args.jsonl else display)(event)
 
             async with ModelClient() as model:
+                if args.mode == "olist":
+                    from app.retrieval.business import OLIST
+                    from app.retrieval.hybrid import HybridSearch
+
+                    retriever = HybridSearch(OLIST, model) if args.hybrid_search else None
+                    registry = olist_registry(table, semantic_review=hybrid, retriever=retriever)
                 directory = CHECKPOINT_DIR if args.checkpoint or args.resume else None
                 agent = Agent(model, registry, prompt, budget, session=session, checkpoint_dir=directory)
                 result = await agent.run(args.question, on_event=publish, resume_id=args.resume)

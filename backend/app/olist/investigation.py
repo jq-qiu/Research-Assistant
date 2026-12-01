@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from app.retrieval.business import OLIST
+from app.retrieval.hybrid import HybridSearch
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
@@ -145,18 +146,22 @@ def scope_only(question: str, previous: dict) -> bool:
         return False
 
 
-async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
-    knowledge = OLIST.search(question)
-    ordinary = {"mode": "sql", "question": question, "knowledge": knowledge}
+async def plan(question: str, history: list[dict], previous: dict, ask: AskModel, *,
+               retriever: HybridSearch | None = None) -> dict:
+    async def retrieve(text: str) -> list[dict]:
+        return await retriever.search(text) if retriever else OLIST.search(text)
+
     mentions = explicit_months(question)
     if "goal" in previous:
         follow = follow_goal(question, previous)
         if follow:
             metric = MEASURES[follow["mode"]].name
             prior = {k: previous["goal"][k] for k in ("target", "baseline", "lag")}
-            sources = OLIST.ground(MEASURES[follow["mode"]].source, OLIST.search(metric + "。" + question))
+            sources = OLIST.ground(MEASURES[follow["mode"]].source, await retrieve(metric + "。" + question))
             return {**follow, "knowledge": sources, "prior_period": prior}
         previous = {}
+    knowledge = await retrieve(question)
+    ordinary = {"mode": "sql", "question": question, "knowledge": knowledge}
     if not (candidate(question) or previous.get("mode") in MEASURES or
             (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and
              re.fullmatch(r"(?:改为|换成|那)?[\d年月一二三四五六七八九十\s-]+[呢？?。]*", question))):

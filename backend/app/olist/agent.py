@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
+from app.retrieval.hybrid import HybridSearch
 from app.tools.base import Arguments, EvidenceContext, NeedsInput, Output, Tool, ToolError
 from app.tools.registry import AskModel, InvalidVerdict, Review, ToolRegistry
 
@@ -193,10 +194,12 @@ def sql_tools(catalog: Catalog) -> tuple[Tool, ...]:
     )
 
 
-def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolRegistry:
+def olist_registry(catalog: Catalog, *, semantic_review: bool = True,
+                   retriever: HybridSearch | None = None) -> ToolRegistry:
     return ToolRegistry(
         *sql_tools(catalog),
-        dataset_version=catalog.version, planner=investigation.plan, schedule=investigation.schedule, verifier=verify,
+        dataset_version=catalog.version, planner=partial(investigation.plan, retriever=retriever),
+        schedule=investigation.schedule, verifier=verify,
         remember=investigation.remember, scope_only=investigation.scope_only,
         reviewer=partial(review, catalog=catalog) if semantic_review else None,
     )
