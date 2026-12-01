@@ -130,7 +130,7 @@ def verify_results(scope: dict, evidence: list[dict]) -> Review:
 
 
 async def review(question: str, history: list[dict], scope: dict, candidate: Review,
-                 ask: AskModel, *, catalog: Catalog) -> Review:
+                 ask: AskModel, *, catalog: Catalog, sql_audit: str = AUDIT) -> Review:
     metric = metric_for(scope) if scope.get("mode") in RATIOS else None
     investigating = metric is not None or scope.get("mode") == "decline"
     if investigating:
@@ -141,7 +141,7 @@ async def review(question: str, history: list[dict], scope: dict, candidate: Rev
         payload = {"question": question, "history": history, "schema": catalog.describe(),
                    "knowledge": scope.get("knowledge", []),
                    "result": candidate.facts[0], "report": candidate.answer}
-    audit = rates.AUDIT + metric.definition if metric else report.AUDIT if investigating else AUDIT
+    audit = rates.AUDIT + metric.definition if metric else report.AUDIT if investigating else sql_audit
     if "prior_period" in scope:
         audit += ("\n本次为追问。prior_period 是上轮已核验的比较范围，lag 为回推月数。"
                   "沿用上轮指标，核对本轮修改的月份、间隔或维度，仅用本轮数据判断涨跌。")
@@ -160,9 +160,10 @@ async def review(question: str, history: list[dict], scope: dict, candidate: Rev
     return Review("revise_query", feedback=decision.feedback)
 
 
-def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolRegistry:
+def sql_tools(catalog: Catalog) -> tuple[Tool, ...]:
+    """在已批准的数据库快照上提供只读工具，业务规则由各自的注册器指定。"""
     async def inspect(_: Arguments) -> Output:
-        return Output("7 张业务表和 1 张订单汇总表", catalog.describe())
+        return Output(f"{len(catalog.counts)} 张可查询表", catalog.describe())
 
     async def query(args: Query) -> Output:
         result = await asyncio.to_thread(execute_sql, catalog, args.sql)
@@ -176,19 +177,25 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolReg
             raise ToolError("请引用本次运行已经返回的 SQL 证据编号。")
         item = context.evidence[args.evidence_id-1]
         if item["name"] != "execute_sql" or item["dataset_version"] != catalog.version:
-            raise ToolError("该证据不属于本次订单查询。")
+            raise ToolError("该证据不属于本次查询。")
         return Output(f"查看证据 {args.evidence_id}", page(item["data"], args.start_row))
 
     async def clarify(args: Clarification) -> Output:
         raise NeedsInput(args.question)
 
-    return ToolRegistry(
+    return (
         Tool("inspect_tables", "列出表结构、行数、统计粒度和关联键", Arguments, inspect, evidence=False),
-        Tool("execute_sql", "查询 Olist 数据。仅限单条只读 SQLite 查询，最多 30 行 12 列", Query, query,
+        Tool("execute_sql", "查询当前数据。仅限单条只读 SQLite 查询，最多 30 行 12 列", Query, query,
              retry_on_timeout=False, page_reader="read_result_page"),
         Tool("read_result_page", "按本轮 SQL 证据编号从指定行起查看最多 4 行，首行为 1",
              Page, read_page, evidence=False, uses_evidence=True),
         Tool("clarify_analysis", "缺少口径或数据时向用户澄清", Clarification, clarify, evidence=False),
+    )
+
+
+def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolRegistry:
+    return ToolRegistry(
+        *sql_tools(catalog),
         dataset_version=catalog.version, planner=investigation.plan, schedule=investigation.schedule, verifier=verify,
         remember=investigation.remember, scope_only=investigation.scope_only,
         reviewer=partial(review, catalog=catalog) if semantic_review else None,
