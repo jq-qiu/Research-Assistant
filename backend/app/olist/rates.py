@@ -68,7 +68,8 @@ METRICS = {
                 WHERE review_score BETWEEN 1 AND 5 GROUP BY order_id
             ) r USING(order_id)
             LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)
-            WHERE o.order_status='delivered'"""),
+            WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)
+            AND o.order_status='delivered'"""),
     "retention": Metric(
         "次月留存率", "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。"
         "按首单的买家州和件数分组。",
@@ -80,7 +81,8 @@ METRICS = {
         f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
             {BASKET} AS basket, date(o.order_delivered_customer_date)>date(o.order_estimated_delivery_date) AS hit
             FROM orders o LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)
-            WHERE o.order_status='delivered' AND date(o.order_delivered_customer_date) IS NOT NULL
+            WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)
+            AND o.order_status='delivered' AND date(o.order_delivered_customer_date) IS NOT NULL
             AND date(o.order_estimated_delivery_date) IS NOT NULL"""),
 }
 LABELS = {"regions": "按买家州分解比率变化", "basket": "按订单件数分解比率变化"}

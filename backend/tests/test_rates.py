@@ -33,6 +33,7 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
 
     def deliveries(self):
         return self.agent([
+            "earlier,x,delivered,2017-07-01,2017-07-04,2017-07-03",
             "a,x,delivered,2018-07-01,2018-07-04,2018-07-03",
             "b,x,delivered,2018-07-02,2018-07-03 15:00:00,2018-07-03",
             "c,y,delivered,2018-07-03,2018-07-03,2018-07-04",
@@ -140,10 +141,10 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
         agent = self.agent([
             "a,x,delivered,2018-07-01,,", "b,y,delivered,2018-08-01,,",
             "c,y,delivered,2018-08-01,,", "d,y,canceled,2018-08-01,,",
-            "e,x,delivered,2018-08-01,,",
+            "e,x,delivered,2018-08-01,,", "f,y,delivered,2018-06-30,,",
         ], order_reviews="\n".join([SAMPLE["order_reviews"].splitlines()[0],
             "r1,a,4,2018-07-05,", "r2,b,5,2018-08-02,", "r3,b,2,2018-08-03,",
-            "r4,d,1,2018-08-04,", "r5,e,3,2018-08-04,"]))
+            "r4,d,1,2018-08-04,", "r5,e,3,2018-08-04,", "r6,f,1,2018-07-01,"]))
         self.model.chat.side_effect = [goal("bad_review"), APPROVED]
         result = await agent.run("调查8月差评率上升的原因")
         self.assertEqual(result.status, "completed", result.answer)
