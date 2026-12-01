@@ -27,6 +27,7 @@ class MissingEvidence(ToolError):
 class Output:
     summary: str
     data: dict
+    preview: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Tool[T: Arguments]:
     # 同步任务转入线程后，协程超时不代表后台任务已结束。
     retry_on_timeout: bool = True
     uses_evidence: bool = False
+    page_reader: str | None = None
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.name):

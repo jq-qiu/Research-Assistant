@@ -133,7 +133,7 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
     payload = {"question": question, "history": history, "previous": previous, "explicit_months": mentions,
                "knowledge": knowledge}
     content = await ask([{"role": "system", "content": PLAN},
-                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
+                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}])
     try:
         goal = Goal.model_validate_json(content)
     except ValidationError:

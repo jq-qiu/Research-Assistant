@@ -81,6 +81,14 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
                 content = json.dumps(reply, ensure_ascii=False, allow_nan=False)
                 if len(content) > budget.max_result_chars:
                     return reject("result_limit", "结果过大，请缩小查询范围")
+                result_chars = len(content)
+                # 先核对完整结果的上限。无权读取分页时保留原始返回，避免交付无法补看的截断结果。
+                if output.preview is not None and tool.page_reader and tool.evidence:
+                    reader = registry.get(tool.page_reader)
+                    if reader and policy.permits(reader):
+                        preview = json.dumps({**reply, "data": output.preview}, ensure_ascii=False, allow_nan=False)
+                        if len(preview) < result_chars:
+                            content = preview
             except asyncio.CancelledError:
                 state.emit("tool.cancelled", **trace, duration_ms=duration())
                 raise
@@ -100,7 +108,7 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
                 return reject("execution_error", "工具执行失败，无法使用本次结果")
 
             state.emit("tool.succeeded", **trace, summary=output.summary,
-                       duration_ms=duration(), result_chars=len(content))
+                       duration_ms=duration(), result_chars=result_chars, context_chars=len(content))
             evidence = None
             if tool.evidence:
                 evidence = {**identity, "arguments": arguments.model_dump(mode="json"),

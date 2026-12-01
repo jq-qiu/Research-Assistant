@@ -7,7 +7,7 @@ from .events import Event
 
 
 _FIELDS = {
-    "message_count", "batch_size", "tool_index", "duration_ms", "queue_ms", "result_chars",
+    "message_count", "batch_size", "tool_index", "duration_ms", "queue_ms", "result_chars", "context_chars",
     "code", "reason", "calls", "turns", "revision", "history_pairs", "usage",
     "prompt_tokens", "completion_tokens", "total_tokens", "stage",
 }

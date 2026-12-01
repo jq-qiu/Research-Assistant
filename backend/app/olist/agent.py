@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
-from app.tools.base import Arguments, NeedsInput, Output, Tool, ToolError
+from app.tools.base import Arguments, EvidenceContext, NeedsInput, Output, Tool, ToolError
 from app.tools.registry import AskModel, InvalidVerdict, Review, ToolRegistry
 
 from . import hypotheses, investigation, rates, report
@@ -36,6 +36,7 @@ order_id 连接订单，order_totals 是已按订单预聚合的明细和支付�
 禁止直接展开两张一对多表来求和。先分别聚合至目标粒度。空值不等于零。勿输出买家标识和明细。
 每次查询最多 30 行、12 列，输出列使用清楚且唯一的中文别名。purpose 仅概括计算口径，不要提前写结论。
 最后一次成功查询必须包含问题要求的全部结果，程序按原始列值生成报告。不要在最终回复手算。
+若返回预览，完整结果仍会交付。需要检查其他行时用 read_result_page，禁止根据预览推断未展示数值。
 明确只要一行全期合计时，直接全期聚合，不增加分月明细或额外列。跨期去重数不能用分月去重数相加。
 缺少数据、口径有歧义或要求证明因果时调用 clarify_analysis，说明还需要什么。""" + METRICS
 
@@ -50,6 +51,20 @@ AUDIT = """核对最后一条 SQLite 查询是否回答问题。历史只帮助�
 class Query(Arguments):
     purpose: str = Field(min_length=1, max_length=100)
     sql: str = Field(min_length=1, max_length=3600)
+
+
+class Page(Arguments):
+    evidence_id: int = Field(ge=1)
+    start_row: int = Field(ge=1, le=30)
+
+
+def page(data: dict, start: int) -> dict:
+    rows = data["rows"]
+    if start > len(rows):
+        raise ToolError("起始行超出结果范围。")
+    stop = min(start + 3, len(rows))
+    return {"columns": data["columns"], "rows": rows[start-1:stop], "total_rows": len(rows),
+            "start_row": start, "next_row": stop+1 if stop < len(rows) else None}
 
 
 class Clarification(Arguments):
@@ -127,7 +142,7 @@ async def review(question: str, history: list[dict], scope: dict, candidate: Rev
                    "result": candidate.facts[0], "report": candidate.answer}
     audit = rates.AUDIT + metric.definition if metric else report.AUDIT if investigating else AUDIT
     content = await ask([{"role": "system", "content": audit},
-                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
+                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}])
     try:
         decision = Decision.model_validate_json(content)
     except ValidationError:
@@ -147,7 +162,18 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolReg
 
     async def query(args: Query) -> Output:
         result = await asyncio.to_thread(execute_sql, catalog, args.sql)
-        return Output(" ".join(args.purpose.split()), result)
+        preview = None
+        if len(result["rows"]) > 4 and len(json.dumps(result["rows"], ensure_ascii=False)) > 1200:
+            preview = page(result, 1)
+        return Output(" ".join(args.purpose.split()), result, preview)
+
+    async def read_page(args: Page, context: EvidenceContext) -> Output:
+        if args.evidence_id > len(context.evidence):
+            raise ToolError("请引用本次运行已经返回的 SQL 证据编号。")
+        item = context.evidence[args.evidence_id-1]
+        if item["name"] != "execute_sql" or item["dataset_version"] != catalog.version:
+            raise ToolError("该证据不属于本次订单查询。")
+        return Output(f"查看证据 {args.evidence_id}", page(item["data"], args.start_row))
 
     async def clarify(args: Clarification) -> Output:
         raise NeedsInput(args.question)
@@ -155,7 +181,9 @@ def olist_registry(catalog: Catalog, *, semantic_review: bool = True) -> ToolReg
     return ToolRegistry(
         Tool("inspect_tables", "列出表结构、行数、统计粒度和关联键", Arguments, inspect, evidence=False),
         Tool("execute_sql", "查询 Olist 数据。仅限单条只读 SQLite 查询，最多 30 行 12 列", Query, query,
-             retry_on_timeout=False),
+             retry_on_timeout=False, page_reader="read_result_page"),
+        Tool("read_result_page", "按本轮 SQL 证据编号从指定行起查看最多 4 行，首行为 1",
+             Page, read_page, evidence=False, uses_evidence=True),
         Tool("clarify_analysis", "缺少口径或数据时向用户澄清", Clarification, clarify, evidence=False),
         dataset_version=catalog.version, planner=investigation.plan, schedule=investigation.schedule, verifier=verify,
         remember=investigation.remember, scope_only=investigation.scope_only,
