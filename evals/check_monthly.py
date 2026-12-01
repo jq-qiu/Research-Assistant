@@ -97,6 +97,8 @@ async def run(live: bool):
             result = await agent.run(case.question, on_event=events.append)
             error = check(case, result, session, events)
             failures += bool(error)
+            if error and result.status == "needs_input":
+                print("澄清内容", result.answer[:180], flush=True)
             print(case.session, case.target, error or "通过", result.status, result.calls, "次查询", flush=True)
     print(f"{len(CASES)-failures}/{len(CASES)} 通过")
     return int(bool(failures))

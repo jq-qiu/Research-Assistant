@@ -59,6 +59,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
     rows = evidence[0]["data"]["rows"]
     goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
     goal.pop("knowledge", None)
+    goal.pop("prior_period", None)
     tests = hypotheses.assess(scope, evidence)
     sources = sorted({1, *(t["source"] for t in tests)})
     checks = [{k: v for k, v in t.items() if k != "value"} for t in tests]
@@ -124,7 +125,8 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         follow = follow_goal(question, previous)
         if follow:
             metric = "商品销售额" if follow["mode"] == "decline" else rates.metric_for(follow).name
-            return {**follow, "knowledge": OLIST.search(metric)}
+            prior = {k: previous["goal"][k] for k in ("target", "baseline", "lag")}
+            return {**follow, "knowledge": OLIST.search(metric), "prior_period": prior}
         previous = {}
     if not (candidate(question) or previous.get("mode") in {"decline", *rates.METRICS} or
             (not previous and len(history) >= 2 and candidate(history[-2]["content"]) and

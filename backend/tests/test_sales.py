@@ -93,6 +93,8 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
         audit = json.loads(self.model.chat.await_args.args[0][1]["content"])
         self.assertEqual(audit["history"], [])
         self.assertEqual(audit["scope"]["target"], "2017-06")
+        self.assertEqual(audit["scope"]["prior_period"], {"target": "2017-06", "baseline": "2017-04", "lag": 2})
+        self.assertNotIn("prior_period", session.read(1)[2]["goal"])
         unrelated = await agent.run("这个月有多少订单？")
         self.assertEqual(unrelated.reason, "history_limit")
         memory = session.read(1)[2]
