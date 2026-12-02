@@ -1,0 +1,171 @@
+"""从两期样本查询派生汇总、分组和剔除复查。只向模型返回聚合结果。"""
+
+import asyncio
+import re
+from typing import Literal
+
+from pydantic import Field
+from sqlglot import exp, parse_one
+from sqlglot.errors import SqlglotError
+
+from app.planner.drivers import leading_group
+from app.tools.base import Arguments, EvidenceContext, MissingEvidence, NeedsInput, Output, Tool, ToolError
+
+from .agent import execute_sql
+from .amounts import amount_problem
+from .catalog import Catalog, TABLES
+from .periods import explicit_months
+from .rates import components, matches, points, rate
+
+
+class Sample(Arguments):
+    metric: str = Field(min_length=1, max_length=42)
+    direction: Literal["up", "down"]
+    periods: list[str] = Field(min_length=2, max_length=2, description="明确的前后两个 YYYY-MM，时间升序")
+    axes: list[str] = Field(min_length=1, max_length=2, description="分组 a、b 对应的中文名称，按列顺序")
+    sql: str = Field(min_length=1, max_length=2600, description="每个样本一行，依次输出 period, entity, hit, a 及可选 b")
+
+
+class Test(Arguments):
+    sample_id: int = Field(ge=1)
+    axis: Literal["a", "b"]
+    hypothesis: Literal["mix", "within"] = Field(description="mix 为样本构成改变，within 为组内比率改变")
+
+
+class Probe(Arguments):
+    test_id: int = Field(ge=1, description="已核对的分组检验证据编号")
+
+
+def sample_sql(spec: Sample, catalog: Catalog) -> str:
+    if any(not label.strip() or not label.isprintable() or len(label) > 42 or "[" in label
+           for label in [spec.metric, *spec.axes]):
+        raise ToolError("请提供简短的指标和分组名称。")
+    if len(set(spec.axes)) != len(spec.axes):
+        raise ToolError("每个分组维度只能列一次。")
+    try:
+        tree = parse_one(spec.sql, read="sqlite")
+        if (not isinstance(tree, exp.Select) or tree.args.get("limit") or
+                [item.alias_or_name.lower() for item in tree.selects] != ["period", "entity", "hit", *"ab"[:len(spec.axes)]]):
+            raise ToolError("禁止截取样本。SELECT 必须依次输出 period、entity、hit、a，可选 b。")
+        for item in tree.selects[3:]:
+            column = item.unalias()
+            if isinstance(column, exp.Column) and re.fullmatch(r"(?:.*_)?id|entity", column.name, re.I):
+                raise ToolError("请选用业务分组，不能直接把身份标识作为维度。")
+        # 只检查单一查询的结构。保留 SQLite 原始函数名及日期语义，结尾换行隔开行注释。
+        sql = spec.sql.strip().removesuffix(";") + "\n"
+    except (SqlglotError, RecursionError, ValueError) as exc:
+        raise ToolError("样本 SQL 无法解析，请简化为一个 SQLite SELECT。") from exc
+    if set(catalog.counts) == set(TABLES) and (problem := amount_problem({"sql": sql})):
+        raise ToolError(problem)
+    return sql
+
+
+def current(evidence, index, kind):
+    if not 1 <= index <= len(evidence) or evidence[index-1]["name"] != kind:
+        raise MissingEvidence("请引用本轮已成功返回的对应证据编号。")
+    if any(e["name"] == "compare_rate" for e in evidence[index:]):
+        raise MissingEvidence("样本口径已更新，请使用最新的汇总和分组证据。")
+    return evidence[index-1]
+
+
+def totals(meta: dict) -> list:
+    return [r[:3] for r in meta["rows"]]
+
+
+def validate_sample(rows, periods):
+    if [r[0] for r in rows] != periods:
+        raise ToolError("实际覆盖的期次与声明的两期不一致。检查筛选和日期格式，数据不足时请澄清。")
+    if any(n != unique or n != valid or n <= 0 or type(hits) is not int or not 0 <= hits <= n
+           for _, n, hits, _, unique, valid in rows):
+        raise ToolError("每期每个样本必须恰好一行，实体键不能为空，命中标记必须为整数 0 或 1。请修正关联或缺值。")
+
+
+def consistent(rows, groups):
+    parts = components(rows, groups)
+    if not parts or sum(a+b for _, a, b in parts) != rate(rows[1]) - rate(rows[0]):
+        raise ToolError("分组的样本数、命中数或贡献无法与汇总对账。")
+    driver = leading_group(rows, groups)
+    if not driver:
+        raise ToolError("两期持平，无需继续拆解。")
+    return sum(p[1] for p in parts), sum(p[2] for p in parts), driver
+
+
+def reconcile(driver, rows, remaining):
+    if (not driver.comparable or [r[0] for r in rows] != [r[0] for r in remaining]
+            or tuple((r[1], r[2]) for r in remaining) != driver.remaining
+            or any(r[3] != driver.label for r in remaining)):
+        raise ToolError("剔除复查结果与原始分组及全体样本不一致。")
+
+
+def experiment_tools(catalog: Catalog):
+    async def run(sql):
+        return await asyncio.to_thread(execute_sql, catalog, sql)
+
+    async def compare(spec: Sample, ctx: EvidenceContext):
+        if (spec.periods[0] >= spec.periods[1]
+                or not all(re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", p) for p in spec.periods)):
+            raise ToolError("必须指定两个不同的 YYYY-MM，按时间先后排列。")
+        months = explicit_months(ctx.question)
+        if len(months) == 2 and not any(
+                all(p.endswith(m) for p, m in zip(spec.periods, pair, strict=True))
+                for pair in (months, months[::-1])):
+            raise ToolError("样本月份与题面不一致，请按实际指定的两期重查。")
+        source = sample_sql(spec, catalog)
+        fact = await run(f"""WITH samples AS ({source})
+            SELECT period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '无' AS 剔除组,
+                   COUNT(DISTINCT entity) AS 去重数,
+                   COUNT(CASE WHEN hit IN (0,1) THEN 1 END) AS 有效标记
+            FROM samples GROUP BY period ORDER BY period""")
+        validate_sample(fact["rows"], spec.periods)
+        fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
+        return Output(f"核实{spec.metric}的变化方向", fact)
+
+    async def test(args: Test, ctx: EvidenceContext):
+        sample = current(ctx.evidence, args.sample_id, "compare_rate")
+        spec = Sample.model_validate(sample["arguments"])
+        rows = totals(sample["data"])
+        if not matches(sample["arguments"], rows):
+            raise ToolError("变化前提不成立，停止调查。")
+        if any(e["name"] == "test_factor" and e["arguments"]["axis"] == args.axis
+               for e in ctx.evidence[args.sample_id:]):
+            raise ToolError("该维度已检验，直接使用已有结果。")
+        pos = "ab".index(args.axis)
+        if pos >= len(spec.axes):
+            raise ToolError("样本查询中不存在该维度。")
+        start, end = spec.periods
+        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog)})
+            SELECT CAST({args.axis} AS TEXT) AS 分组,
+                   SUM(period='{start}') AS 基期样本, SUM((period='{start}')*hit) AS 基期命中,
+                   SUM(period='{end}') AS 本期样本, SUM((period='{end}')*hit) AS 本期命中
+            FROM samples GROUP BY 1 ORDER BY 1""")
+        if any(not r[0] for r in fact["rows"]):
+            raise ToolError("分组存在空值，请明确缺失组的处理方法。")
+        mix, within, driver = consistent(rows, fact["rows"])
+        fact.update(mix=points(mix), within=points(within), leading=driver.label,
+                    contribution=points(driver.contribution), comparable=driver.comparable)
+        return Output(f"检验{spec.axes[pos]}的构成及组内变化", fact)
+
+    async def probe(args: Probe, ctx: EvidenceContext):
+        test = current(ctx.evidence, args.test_id, "test_factor")
+        sample = current(ctx.evidence, test["arguments"]["sample_id"], "compare_rate")
+        rows = totals(sample["data"])
+        _, _, driver = consistent(rows, test["data"]["rows"])
+        if not driver.comparable:
+            raise NeedsInput("剔除重点组后至少一期没有样本，请换一个分组维度。")
+        axis = Test.model_validate(test["arguments"]).axis
+        spec = Sample.model_validate(sample["arguments"])
+        label = driver.label.replace("'", "''")
+        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog)})
+            SELECT period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '{label}' AS 剔除组
+            FROM samples WHERE CAST({axis} AS TEXT)<>'{label}' GROUP BY period ORDER BY period""")
+        reconcile(driver, rows, fact["rows"])
+        return Output("剔除同向贡献最大的组后独立复查", fact)
+
+    return (
+        Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", Sample,
+             compare, uses_evidence=True, retry_on_timeout=False),
+        Tool("test_factor", "从最新汇总选一个分组假设检验，分别计算样本构成、组内变化及重点组。", Test,
+             test, uses_evidence=True, retry_on_timeout=False),
+        Tool("probe_driver", "从分组检验找出同向净贡献最大的组，剔除后重查两期，比对剩余分子分母。", Probe,
+             probe, uses_evidence=True, retry_on_timeout=False),
+    )

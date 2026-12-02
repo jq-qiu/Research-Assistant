@@ -105,6 +105,7 @@ async def main() -> int:
                         help="通用模式使用的执行环境，Docker 需预先构建分析镜像")
     parser.add_argument("--session", help="在本地保存或继续同名会话，要求数据版本一致")
     parser.add_argument("--jsonl", action="store_true", help="输出逐行 JSON 事件")
+    parser.add_argument("--adaptive", action="store_true", help="实验性两期比率调查，模型按证据选择分组和复查，仅限 olist")
     parser.add_argument("--hybrid-search", action="store_true",
                         help="仅限 olist，向硅基流动发送问题和业务口径进行向量检索与重排")
     parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
@@ -117,6 +118,8 @@ async def main() -> int:
     parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
     parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
     args = parser.parse_args()
+    if args.adaptive and (args.mode != "olist" or args.hybrid_search):
+        parser.error("--adaptive 仅适用于 olist 的独立比率调查，不能同时使用 --hybrid-search")
     if args.hybrid_search and args.mode != "olist":
         parser.error("--hybrid-search 仅适用于 --mode olist")
     if args.mode == "olist" and args.csv:
@@ -147,6 +150,11 @@ async def main() -> int:
 
             table = load_catalog()
             prompt = PROMPT
+            if args.adaptive:
+                from app.olist.adaptive import adaptive_prompt, adaptive_registry
+
+                prompt = adaptive_prompt(table)
+                registry = adaptive_registry(table, semantic_review=hybrid)
         elif args.mode == "general":
             from app.tools.general import GENERAL_PROMPT, general_registry
             from app.tools.tabular import load_csv
@@ -166,7 +174,7 @@ async def main() -> int:
                 (json_line if args.jsonl else display)(event)
 
             async with ModelClient() as model:
-                if args.mode == "olist":
+                if args.mode == "olist" and not args.adaptive:
                     from app.retrieval.business import OLIST
                     from app.retrieval.hybrid import HybridSearch
 
