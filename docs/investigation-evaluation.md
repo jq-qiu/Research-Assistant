@@ -39,6 +39,18 @@
 
 词法和向量检索各取前四名，按 [RRF](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion) 累加每个名次的 `1 / (60 + 名次)`。合并后只重排前四条，最多采用两条。重排分数需达到 0.1 且不低于首位的四分之一。门槛来自少量合成问法，换模型需要重新测量。服务出错、超过 8 秒或无候选通过筛选时采用本地结果。对于已经确定的月度指标，程序优先引用目录中的口径。
 
+## 报告核验方法
+
+[评分函数](../evals/monthly_grading.py)供月度调查、销售调查以及迁移评测中的差评率和 45 天复购率题共用。评分独立于应用的报告生成代码，离线和真实模型使用同一套判据。
+
+1. **核对原始统计。** 月度和迁移题使用独立查询预先确定的参考行。销售调查脚本从原始商品行重新统计订单数、金额和件数。日期、分子、分母、完整观察期标记或金额不同，判为失败。
+2. **核对交付文字。** 从原始统计重新计算涨跌、百分点变化、客单价和订单量贡献。检查报告中的先后顺序、币种、单位、复购天数和错误前提纠正。支持指定的涨跌同义词、年月写法和千分位。金额保留到分，百分比和百分点接受按原始值舍入到 2 至 4 位小数及省略尾零的写法。
+3. **核对分组和引用。** 对照各次查询的标题与结果，检查编号对应关系、各组样本合计、构成与组内贡献、重点组排名和剔除后的剩余比率。分组核对依赖运行证据，不能单凭这些检查证明每条 SQL 都符合业务意图。
+
+例如，45 天复购率从 99/6,774 变为 72/6,506，展示值为 1.461% 和 1.107%。按原始人数计算，变化为 −0.355 个百分点。把两个展示值相减得到的 −0.354 个百分点会被拒绝。
+
+[反例测试](../backend/tests/test_monthly_grading.py)固定证据，只改报告里的一个字段，并检查正常表达仍能通过。该评分器针对当前月度报告的分段结构。仅提供一句正确结论会因缺少上下文和明细而失败。自由问答、CSV 和陌生数据库题仍由各自的评测脚本处理。通过本评测也不表示数据源覆盖了完整月份，相关限制见[窗口对照实验](data-agent-review.md#一四个能复现的问题)。
+
 ## 如何核对迁移能力
 
 [迁移评测](../evals/check_transfer.py)固定 6 道题。前 3 道检查按订单去重的差评率、45 天复购窗口、跨月去重买家数和订单数。后 3 道在独立的充电站 CSV 上检查合计之比、逐行乘积求和和缺列澄清。目标值与题面分开，运行时只把题面和对应数据交给 Agent。
@@ -81,6 +93,8 @@
 
 ```powershell
 uv run --locked python -X utf8 -m unittest discover -s tests -q
+uv run --locked python -X utf8 ../evals/check_monthly.py
+uv run --locked python -X utf8 ../evals/check_investigation.py
 uv run --locked python -X utf8 ../evals/check_unseen_db.py
 uv run --locked python -X utf8 ../evals/check_unseen_db.py --live
 uv run --locked python -X utf8 ../evals/check_monthly.py --live
