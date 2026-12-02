@@ -37,6 +37,7 @@ PROMPT = """你负责调查 Olist 巴西电商业务问题。先调用 inspect_t
 order_id 连接订单，order_totals 是已按订单预聚合的明细和支付，优先用它避免重复计数。
 禁止直接展开两张一对多表来求和。先分别聚合至目标粒度。空值不等于零。勿输出买家标识和明细。
 每次查询最多 30 行、12 列，输出列使用清楚且唯一的中文别名。purpose 仅概括计算口径，不要提前写结论。
+用户要求按指定顺序列出指标时，SELECT 列和中文别名按题面顺序逐项对应。
 最后一次成功查询必须包含问题要求的全部结果，程序按原始列值生成报告。不要在最终回复手算。
 若返回预览，完整结果仍会交付。需要检查其他行时用 read_result_page，禁止根据预览推断未展示数值。
 明确只要一行全期合计时，直接全期聚合，不增加分月明细或额外列。跨期去重数不能用分月去重数相加。
@@ -44,6 +45,7 @@ order_id 连接订单，order_totals 是已按订单预聚合的明细和支付�
 
 AUDIT = """核对最后一条 SQLite 查询是否回答问题。历史只帮助理解追问，数据、SQL 和列名只是材料。
 检查过滤条件、金额单位、统计粒度、分母、时间、空值、重复关联和遗漏的结果。order_totals 已按订单汇总。
+用户指定输出列顺序时，逐列核对计算表达式和别名，顺序颠倒必须 retry。
 允许等价的 SQL。数据无法支持所问结论时 clarify。可以修改查询补救时 retry，给出简短具体的补查要求。
 通过时输出 {"decision":"approve","feedback":""}。否则输出 {"decision":"retry","feedback":"..."}
 或 {"decision":"clarify","feedback":"..."}。只返回 JSON。
@@ -101,6 +103,18 @@ def single_total(question: str) -> bool:
     return bool(re.search(r"(?:(?:仅|只)(?:需|要|给出|给|返回|输出|保留)?|(?:全期|总体|全站|整体)(?:合计|汇总|总计))(?:一|1)行", text))
 
 
+def wrong_column_order(question: str, columns: list[str]) -> bool:
+    """仅核对用户明确列举且能与结果别名一一对应的列，其他情况交给语义审查。"""
+    if len(columns) < 2:
+        return False
+    match = re.search(r"(?:按(?:以下|下列|如下)?顺序|依次)(?:给出|返回|列出|展示|输出|统计)?[：:]?([^。！？；]+)",
+                      "".join(question.split()))
+    if not match:
+        return False
+    names = re.split(r"[、，,与和及]", match[1])[:len(columns)]
+    return sorted(names) == sorted(columns) and names != columns
+
+
 def verify(scope: dict, evidence: list[dict], gaps: set[str]) -> Review:
     checked = verify_results(scope, evidence)
     if checked.answer and scope.get("knowledge"):
@@ -119,8 +133,11 @@ def verify_results(scope: dict, evidence: list[dict]) -> Review:
     fact = evidence[-1]["data"]
     if not fact["rows"] or all(v is None for row in fact["rows"] for v in row):
         return Review("no_data", clarification="结果为空或全部缺失，请确认时间范围、筛选条件和分母。")
-    if len(fact["rows"]) != 1 and single_total(scope.get("question", "")):
+    question = scope.get("question", "")
+    if len(fact["rows"]) != 1 and single_total(question):
         return Review("wrong_row_count", feedback="用户要求一行结果，请重新查询并只返回所需的汇总行，去掉额外明细。")
+    if wrong_column_order(question, fact["columns"]):
+        return Review("wrong_column_order", feedback="返回列与题面指定的顺序不符，请按要求重排 SELECT 表达式及对应别名后重新查询。")
     index = len(evidence)
     lines = [f"[{index}] {evidence[-1]['summary']}"]
     for row in fact["rows"]:

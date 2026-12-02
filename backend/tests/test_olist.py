@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
-from app.olist.agent import PROMPT, execute_sql, olist_registry, single_total
+from app.olist.agent import PROMPT, execute_sql, olist_registry, single_total, wrong_column_order
 from app.olist.catalog import load_catalog
 from app.olist.prepare import prepare
 from app.runtime.agent import Agent
@@ -118,6 +118,30 @@ class OlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("明细", result.answer)
         self.assertFalse(single_total("按月各一行，另加全期合计一行"))
         self.assertTrue(single_total("只返回 1 行"))
+
+    async def test_explicit_column_order_requires_new_evidence(self):
+        model = AsyncMock()
+        buyers = "COUNT(DISTINCT customer_unique_id) AS 去重买家数"
+        orders = "COUNT(order_id) AS 订单数"
+        source = "FROM orders JOIN customers USING(customer_id)"
+        model.chat.side_effect = [
+            request("execute_sql", sql=f"SELECT {orders}, {buyers} {source}", purpose="首次汇总"),
+            {"content": "完成"},
+            request("execute_sql", sql=f"SELECT {buyers}, {orders} {source}", purpose="按指定顺序汇总"),
+            {"content": "完成"}, APPROVED,
+        ]
+        result = await Agent(model, olist_registry(self.catalog), PROMPT).run("按顺序给出去重买家数与订单数，全期合计一行。")
+        self.assertEqual((result.status, result.calls), ("completed", 2))
+        self.assertEqual([e["data"]["rows"] for e in result.evidence], [[[2, 1]], [[1, 2]]])
+        self.assertIn("[2] 按指定顺序汇总", result.answer)
+        self.assertIn("去重买家数 1  ·  订单数 2", result.answer)
+
+    def test_order_check_requires_an_explicit_matching_list(self):
+        columns = ["订单数", "商品额", "客单价"]
+        self.assertTrue(wrong_column_order("请依次列出商品额、订单数、客单价。", columns))
+        for question in ("比较商品额、订单数与客单价", "按顺序给出订单数、商品额和客单价",
+                         "按顺序返回商品额、订单量、客单价", "商品额和订单数按顺序排名"):
+            self.assertFalse(wrong_column_order(question, columns))
 
     async def test_all_null_needs_input(self):
         model = AsyncMock()
