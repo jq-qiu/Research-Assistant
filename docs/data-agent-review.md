@@ -32,19 +32,19 @@
 
 这批订单有 6,963 行商品和 6,370 行支付，直接关联产生 7,199 行。举例说，一笔订单有两行商品、三笔支付，关联后会出现六行。每行商品被算三次，每笔支付被算两次。给订单号去重只修正了订单数。
 
-把两条查询的实际结果分别送入[普通 SQL 规则核验](../backend/app/olist/agent.py#L112)，两份都返回 `sql_result`。项目另有防重复关联提示和模型审查，本次只测试程序规则。订单级总额可直接复用预聚合表。若要求把整单支付分摊到品类，必须先明确分摊规则。
+复盘时，把两条查询的实际结果分别送入普通 SQL 规则核验，两份都返回 `sql_result`。第三阶段加入了[金额检查](../backend/app/olist/amounts.py)。[订单粒度验收](../evals/check_order_grain.py)用独立明细核算七月金额，直接关联求和返回 `repeated_amount`，使用订单汇总表和两边各自汇总都通过。若要求把整单支付分摊到品类，必须先明确分摊规则。
 
 ### 3. 两个日期无法完整表达比较意图
 
 输入明确月份，调用[时期解析](../backend/app/olist/periods.py#L123)和[追问逻辑](../backend/app/olist/periods.py#L88)。
 
-| 首轮问题 | 追问 | 当前还原结果 | 建议 |
+| 首轮问题 | 追问 | 复盘时的还原结果 | 建议 |
 | --- | --- | --- | --- |
 | 8 月环比 | 那 6 月呢 | 6 月比 5 月 | 保留一个月的间隔 |
 | 8 月比 7 月 | 那 6 月呢 | 6 月比 7 月，后续顺序检查拒绝 | 比较意图不明确且冲突时，确认是否改成 6 月比 5 月 |
 | 以上任一问法 | 那 6 月按买家州看呢 | 结构化追问未命中 | 同时提取目标月和维度，更新后再校验 |
 
-用户明确说“以后都跟 7 月比”时保留固定基准。只说“8 月比 7 月”时记录本次指定的两个日期，保留后续意图尚未确定的状态。结构化追问未命中仍可能进入普通查询，不能据此断言模型一定答错。
+第三阶段已[区分三种比较意图](olist.md#换月时沿用什么)。用户明确说“以后都跟 7 月比”时保留固定基准。只说“8 月比 7 月”时记录本次指定的两个日期，换目标月时先确认比较方式。[暂停恢复测试](../backend/tests/test_comparison.py)通过新建 Agent 实例验证只补充“环比”也能保留此前请求的 6 月和州分组。
 
 ### 4. 原评分函数会放过写反的报告
 
@@ -73,6 +73,10 @@
 **WrenAI** 的[关系样例](https://github.com/Canner/WrenAI/blob/3aa34050e3429cd041b61d37d896c0e49cdf79f4/core/wren-context-loader/tests/fixtures/jaffle-wren/relationships.yml#L1-L7)显式声明关联方向、键和多对一关系。[路径实现](https://github.com/Canner/WrenAI/blob/3aa34050e3429cd041b61d37d896c0e49cdf79f4/core/wren-core/core/src/logical_plan/analyze/relation_chain.rs#L107-L146)和[回归测试](https://github.com/Canner/WrenAI/blob/3aa34050e3429cd041b61d37d896c0e49cdf79f4/core/wren-core-py/tests/test_relationship_identity_regression.py#L107-L146)涉及一对多时使用哪个标识去重，以及关联对象缺失时如何保留源记录。建议给现有表目录补充订单、商品、支付之间的关系和聚合粒度，先限制高风险的重复求和。声明关系后仍需实际对账。主线与[旧版聊天产品](https://github.com/Canner/WrenAI#readme)用途不同。[许可按目录划分](https://github.com/Canner/WrenAI/blob/3aa34050e3429cd041b61d37d896c0e49cdf79f4/LICENSE#L9-L19)，本次看的核心代码为 Apache-2.0，文档为 CC BY 4.0。
 
 **MetricFlow** 在[时间序列关联节点](https://github.com/dbt-labs/metricflow/blob/4dd212bdeac462b70c968410666d0f3ffc815ce8/metricflow/dataflow/nodes/join_to_time_spine.py#L24-L51)区分偏移窗口和按时间粒度对齐，禁止在同一节点同时设置二者。[按月偏移集成测试](https://github.com/dbt-labs/metricflow/blob/4dd212bdeac462b70c968410666d0f3ffc815ce8/tests_metricflow/integration/query_output/test_offset_metrics.py#L208-L233)联合查询本期、一个月前及月度变化。可借鉴它显式保存时间运算的方式，固定基准和对话歧义由本项目处理。[标准使用方式](https://github.com/dbt-labs/metricflow#readme)依赖 dbt 项目及适配器。当前只有五种深度调查指标，先在已有 SQLite 查询上验证语义，暂不迁移完整编译器。[所查版本为 Apache-2.0](https://github.com/dbt-labs/metricflow/blob/4dd212bdeac462b70c968410666d0f3ffc815ce8/LICENSE#L1-L4)。
+
+### SQLGlot 和 Looker，检查明细关联后的金额
+
+[Looker 的对称聚合说明](https://docs.cloud.google.com/looker/docs/best-practices/understanding-symmetric-aggregates)强调主键、关联关系和金额归属。这里已有整单汇总表，优先让模型重查正确的订单粒度，避免自行改写金额表达式。[SQLGlot 的作用域实现](https://github.com/tobymao/sqlglot/blob/main/sqlglot/optimizer/scope.py)和[作用域测试](https://github.com/tobymao/sqlglot/blob/main/tests/test_optimizer.py#L3535-L3592)区分子查询、公共表表达式和当前层引用的表。这使程序可以保留安全的预聚合查询，避免见到两个表名就拒绝。项目通过 [MIT 许可的软件包](https://github.com/tobymao/sqlglot/blob/main/LICENSE)引入 SQLGlot，未引入完整的语义查询服务。别名与已知表粒度能覆盖常见情况，复杂表达式仍须结合实际数据复核。
 
 ### dbt-expectations、Vanna 和 PandasAI，按需求局部采用
 
