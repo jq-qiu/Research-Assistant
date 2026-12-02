@@ -14,6 +14,11 @@ MONTH_COMPARISON = re.compile(
     rf"(?:比|较)(?:{_DATE}|上个?月|去年同期)(?:更|略|明显)?([高低])(?=了|一点|一些|得多|的原因|[，,。？！?!]|$)"
 )
 _COMPARISON = r"(?:同比|环比|去年同期|上年同期|(?:和|跟|比|与)?(?:上个?月|[\d零一二两三四五六七八九十百]+个?月前)(?:比|比较|相比|对比)?)"
+_FIXED = re.compile(
+    rf"(?:(?:以后|后续|今后|接下来)(?:都|统一|一直)?(?:固定)?(?:和|跟|与|比|用|以)|"
+    rf"固定(?:比较)?(?:基准月?)?(?:为|用|是|跟|和|与)?)"
+    rf"(?P<base>{_DATE})(?:比|比较|对比|作为基准月?|为基准月?)?"
+)
 
 
 def explicit_months(question: str) -> list[str]:
@@ -47,6 +52,29 @@ def earlier(month: str, lag: int) -> str:
     return f"{year:04d}-{index + 1:02d}"
 
 
+def month_distance(target: str, baseline: str) -> int:
+    return (int(target[:4]) - int(baseline[:4])) * 12 + int(target[-2:]) - int(baseline[-2:])
+
+
+def confirm_comparison(previous: dict, target: str, reason: str) -> None:
+    pending = {**previous, "target": target}
+    raise NeedsInput(f"{reason}。请为 {target} 指定基准，可回复“环比”“同比”“按上次间隔”或具体基准年月。",
+                     resume_scope={"goal": previous, "pending_goal": pending})
+
+
+def resolve_pending(question: str, previous: dict, pending: dict) -> dict | None:
+    """澄清时孤立的月份是基准，保留本次待确认的目标月和分组。"""
+    text = "".join(question.split()).strip("。？！?!")
+    if re.fullmatch(r"(?:按|沿用)?(?:上次|之前|原来)(?:的)?(?:间隔|比较间隔)", text):
+        lag = month_distance(previous["target"], previous["baseline"])
+        if not 1 <= lag <= 99:
+            raise NeedsInput("请直接写明基准年月。")
+        text = f"比{lag}个月前"
+    elif re.fullmatch(_DATE, text):
+        text = f"跟{text}比"
+    return follow_periods(text, explicit_months(text), pending)
+
+
 def comparison_pair(question: str, mentions: list[str], target: str | None, baseline: str | None,
                     lag: int | None) -> tuple[str, str]:
     """检查月份角色，省略基准年份时取调查月之前最近一次出现的该月。"""
@@ -58,7 +86,9 @@ def comparison_pair(question: str, mentions: list[str], target: str | None, base
     if len(dates) == 2:
         prefix = text[:dates[0].start()]
         middle = text[dates[0].end():dates[1].start()]
-        if re.search(r"(?:相比于?|相较于?|较|从|基准月为)$", prefix) or re.match("到|至", middle):
+        fixed = _FIXED.search(text)
+        if ((fixed and fixed.start("base") == dates[0].start())
+                or re.search(r"(?:相比于?|相较于?|较|从|基准月为)$", prefix) or re.match("到|至", middle)):
             first, second = second, first
         elif not re.search("比|较", middle) and "比" not in text[dates[1].end():]:
             # 无明确语序时只允许唯一、可核对的角色分配。
@@ -94,9 +124,19 @@ def follow_periods(question: str, mentions: list[str], previous: dict) -> dict |
     text = re.sub(r"^(?:那么|那|再|继续|请|帮我|换成|改成|改为|换到|看下|看看|看|调查|对比|用|如果是|如果|，)+", "", text)
     text = re.sub(r"(?:呢|如何|怎么样|的情况|试试|吧|，)+$", "", text)
     target, baseline, lag = previous["target"], previous["baseline"], previous["lag"]
-    if text in {"上月", "上个月", "前一个月"}:
+    fixed = previous.get("fixed_baseline", False)
+    target_only = False
+    if _FIXED.fullmatch(text) and len(mentions) == 1:
+        baseline, lag, fixed = mentions[0], None, True
+        if len(baseline) == 2:
+            distance = (int(target[-2:]) - int(baseline)) % 12
+            if not distance:
+                raise NeedsInput("固定基准与调查月同月，请写明基准年份。")
+            baseline = earlier(target, distance)
+    elif text in {"上月", "上个月", "前一个月"}:
         target = earlier(target, 1)
-    elif re.fullmatch(_COMPARISON, text):
+        target_only = True
+    elif re.fullmatch(rf"(?:按)?{_COMPARISON}", text):
         lag = relative_months(text)
         if not lag:
             return None
@@ -105,27 +145,36 @@ def follow_periods(question: str, mentions: list[str], previous: dict) -> dict |
         value = month if "-" in month else f"{target[:4]}-{month}"
         if re.fullmatch(_DATE, text):
             target = value
+            target_only = True
         elif re.fullmatch(rf"(?:{_DATE})[，,]?{_COMPARISON}", text):
             target, lag = value, relative_months(text)
         elif re.fullmatch(rf"(?:和|跟|比|与|基准月改为|基准换成)(?:{_DATE})(?:比|比较|相比|对比)?", text):
-            baseline, lag = month, None
+            baseline, lag, fixed = month, None, False
         else:
             return None
     elif len(mentions) == 2 and re.fullmatch(rf"(?:{_DATE})(?:比|与|和|跟)(?:{_DATE})(?:比|相比|对比)?", text):
         a, baseline = mentions
-        target, lag = (a if "-" in a else f"{target[:4]}-{a}"), None
+        target, lag, fixed = (a if "-" in a else f"{target[:4]}-{a}"), None, False
     else:
         return None
     if lag:
-        baseline = earlier(target, lag)
+        baseline, fixed = earlier(target, lag), False
+    elif target_only and target != previous["target"] and not fixed:
+        confirm_comparison(previous, target, f"上次只指定了 {previous['target']} 与 {baseline}，未指定后续沿用方式")
+    if len(baseline) == 7 and target <= baseline:
+        kind = "固定基准月" if fixed else "基准月"
+        confirm_comparison(previous, target, f"{kind} {baseline} 必须早于调查月")
     if target == baseline or (len(baseline) == 2 and target.endswith(baseline) and not lag):
         raise NeedsInput("调查月与基准月相同，请明确另一个月份。")
-    return {**previous, "target": target, "baseline": baseline, "lag": lag}
+    return {**previous, "target": target, "baseline": baseline, "lag": lag, "fixed_baseline": fixed}
 
 
 def resolve_periods(question: str, mentions: list[str], target: str | None,
                     baseline: str | None) -> dict:
     lag = relative_months(question)
+    fixed = _FIXED.search("".join(question.split()))
+    if fixed and (lag or len(mentions) != 2):
+        raise NeedsInput("请分别指定一个调查月和固定基准月，不要同时使用相对时间。")
     if not mentions:
         raise NeedsInput("请明确调查的目标月份，例如 2018 年 8 月。")
     if len(mentions) == 1:
@@ -138,7 +187,9 @@ def resolve_periods(question: str, mentions: list[str], target: str | None,
         target, baseline = comparison_pair(question, mentions, target, baseline, lag)
     if not target or baseline == target:
         raise NeedsInput("请明确调查的月份和比较基准，例如 2018 年 8 月比 7 月。")
-    return {"target": target, "baseline": baseline, "lag": lag}
+    if fixed and not baseline.endswith(explicit_months(fixed["base"])[0]):
+        raise NeedsInput("固定基准月与比较月份不一致，请明确两个年月。")
+    return {"target": target, "baseline": baseline, "lag": lag, "fixed_baseline": bool(fixed)}
 
 
 def periods_sql(scope: dict) -> str:

@@ -118,7 +118,13 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
         for question in ("那6月订单数呢", "7 月物流怎么样", "那 6 月 SP 州呢"):
             self.assertEqual((await plan(question, [], memory, ask))["mode"], "sql")
         ask.assert_not_awaited()
-        self.assertEqual((await plan("换成2018年7月", [], memory, ask))["target"], "2018-07")
+        # “改成和 5 月比”只指定这一次的比较，跨年换目标月时不能静默继承 2017-05。
+        with self.assertRaises(NeedsInput) as pause:
+            await plan("换成2018年7月", [], memory, ask)
+        self.assertEqual(pause.exception.resume_scope["pending_goal"]["target"], "2018-07")
+        resumed = await plan("同比", [], pause.exception.resume_scope, ask)
+        self.assertEqual((resumed["target"], resumed["baseline"]), ("2018-07", "2017-07"))
+        ask.assert_not_awaited()
 
     async def test_same_turn_can_change_both_target_and_comparison(self):
         memory = {"goal": {"mode": "decline", "target": "2018-07", "baseline": "2018-05", "lag": 2}}

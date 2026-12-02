@@ -218,6 +218,9 @@ class RunGraph:
             except InvalidPlan:
                 return self.finish("failed", "invalid_plan", "任务范围格式错误，未执行工具。")
             except NeedsInput as exc:
+                # 尚未确认的范围只留在本次运行中，成功交付前不写会话记忆。
+                if exc.resume_scope is not None:
+                    p.scope = exc.resume_scope
                 return self.finish("needs_input", "clarification", str(exc))
             self.refresh_steps("plan.created", mode=p.scope["mode"])
             if knowledge := p.scope.get("knowledge"):

@@ -14,6 +14,10 @@ class Arguments(BaseModel):
 class NeedsInput(Exception):
     """需要用户澄清，消息可直接展示给用户。"""
 
+    def __init__(self, message: str, *, resume_scope: dict | None = None):
+        super().__init__(message)
+        self.resume_scope = resume_scope
+
 
 class ToolError(Exception):
     """可由模型修正的业务参数错误，只携带安全提示。"""

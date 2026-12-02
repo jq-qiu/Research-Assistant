@@ -13,7 +13,7 @@ from app.tools.registry import AskModel, InvalidPlan
 
 from . import coverage, hypotheses, rates, sales
 from .semantics import AXES, MEASURES, RATIOS, glossary, metric_for
-from .periods import MONTH, MONTH_COMPARISON, explicit_months, follow_periods, resolve_periods
+from .periods import MONTH, MONTH_COMPARISON, explicit_months, follow_periods, resolve_pending, resolve_periods
 
 
 class Goal(Arguments):
@@ -50,6 +50,7 @@ class SavedGoal(Goal):
     target: str = Field(pattern=MONTH)
     baseline: str = Field(pattern=MONTH)
     lag: int | None = Field(ge=1, le=99)
+    fixed_baseline: bool = False
 
 
 def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
@@ -94,6 +95,7 @@ knowledge 仅提供业务默认口径，不能改变用户的显式范围。口�
 用户要求检验某种解释时，用 hypotheses 数组提出可核验的因素，不填写结果。其余情况留空数组。
 商品额检验订单量和客单价。比率检验地区或件数的构成和组内比率。用户提出竞争解释时同时列出，不猜结论。
 两个时期必须为月份。target 为调查月份，baseline 为基准月份，未明确基准时填 null 表示上个月。
+题面指定固定基准时也将该月份填入 baseline。是否长期沿用由程序依据题面判断。
 月份按 YYYY-MM 或 MM 输出。用户只写八月时 target="08"，程序自动查找最近有数据的同月，绝不因年份省略而澄清。
 未给出比较基准时系统按上月比较，不需要向用户确认。同比为去年同月，N 个月前从目标月倒推。
 销售调查 focus 列出用户明确要求检查的维度，品类 categories、新老买家 buyers、买家州 regions，否则为空数组。
@@ -123,15 +125,17 @@ def explicit_direction(question: str) -> str | None:
     return "up" if up else "down"
 
 
-def dimension_followup(question: str, saved: SavedGoal) -> dict | None:
+def dimension_axis(question: str) -> str | None:
     text = "".join(question.split()).strip("。？！?!")
     match = re.fullmatch(
         r"(?:那|那么)?(?:再|继续|请)?(?:换成|改成|改为|换个角度)?(?:按|从|看)"
         r"(.{1,8}?)(?:维度|角度)?(?:来)?(?:拆分|拆解|拆|分组|分解|分析|看看|看|比较)?(?:一下|下)?(?:呢|吧)?", text)
-    if not match or match[1] not in AXES:
-        return None
-    axis = AXES[match[1]]
+    return AXES.get(match[1]) if match else None
+
+
+def replace_dimension(goal: dict, axis: str) -> dict:
     # 更换维度时不把上一轮的候选因素带回查询计划。
+    saved = SavedGoal.model_validate(goal)
     saved.focus, saved.hypotheses, saved.major, saved.probe = [axis], [], False, False
     saved.check()
     return saved.model_dump()
@@ -156,6 +160,10 @@ def follow_goal(question: str, previous: dict) -> dict | None:
     except (KeyError, ValidationError):
         raise NeedsInput("保存的调查范围无效，请新建会话。") from None
     text = "".join(question.split()).strip("。？！?!")
+    if "pending_goal" in previous:
+        # 补充回答只修改本次暂停的调查。其他问题仍按原来的会话范围解释。
+        if resolved := resolve_pending(text, previous["goal"], previous["pending_goal"]):
+            return resolved
     if match := RECALL.match(text):
         if recall_mode(text) != saved.mode:
             raise NeedsInput("找不到指定的历史调查，请确认指标。")
@@ -168,16 +176,31 @@ def follow_goal(question: str, previous: dict) -> dict | None:
             saved.focus, saved.hypotheses, saved.major = ["regions"], [], False
         saved.check()
         return saved.model_dump()
-    return (follow_periods(question, explicit_months(question), saved.model_dump())
-            or dimension_followup(question, saved))
+    mentions = explicit_months(question)
+    if mentions or "环比" in text or "同比" in text:
+        # 只在时间部分与维度部分都能完整识别时合并，保留带有额外筛选的普通问题。
+        for split in re.finditer("按|从", text):
+            when = text[:split.start()].rstrip("，,")
+            if when and (axis := dimension_axis(text[split.start():])):
+                try:
+                    periods = follow_periods(when, explicit_months(when), saved.model_dump())
+                except NeedsInput as exc:
+                    if exc.resume_scope:
+                        pending = exc.resume_scope["pending_goal"]
+                        exc.resume_scope["pending_goal"] = replace_dimension(pending, axis)
+                    raise
+                return replace_dimension(periods, axis) if periods else None
+    if axis := dimension_axis(question):
+        return replace_dimension(saved.model_dump(), axis)
+    return follow_periods(question, mentions, saved.model_dump())
 
 
 def scope_only(question: str, previous: dict) -> bool:
     # 只有可以完整还原的追问才跳过文本历史。其余情况仍由规划器核对上下文。
     try:
         return follow_goal(question, previous) is not None
-    except NeedsInput:
-        return False
+    except NeedsInput as exc:
+        return exc.resume_scope is not None
 
 
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel, *,
