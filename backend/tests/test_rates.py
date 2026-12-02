@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 from app.memory.session import Session
 from app.olist import rates
 from app.olist.agent import PROMPT, olist_registry
-from app.olist.investigation import plan
+from app.olist.investigation import explicit_direction, plan
 from app.runtime.agent import Agent
 from app.tools.base import NeedsInput
 from tests.test_olist import APPROVED, SAMPLE, fixture
@@ -30,6 +30,17 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
                           customers="customer_id,customer_unique_id,customer_state\nx,u,SP\ny,v,RJ\nz,u,RJ", **changes)
         return Agent(self.model, olist_registry(catalog), PROMPT,
                      session=Session("比率", catalog.version, self.directory / "session.db"))
+
+    async def test_missing_direction_can_use_unambiguous_month_comparison(self):
+        ask = AsyncMock(return_value=json.dumps({"mode": "repurchase", "target": "2018-05",
+                                               "baseline": "03", "days": 45}))
+        scope = await plan("为何 2018 年五月首购的用户，45 天复购率比三月低？", [], {}, ask)
+        self.assertEqual((scope["direction"], scope["days"]), ("down", 45))
+        for text in ("为何比三月高？", "较 2018-03 略高。", "比上个月更高的原因"):
+            self.assertEqual(explicit_direction(text), "up")
+        for text in ("并没有比三月低", "比三月高还是低", "比上月高吗？", "比三月高，比四月低",
+                     "比三月低评分的订单", "比 3 月高峰期", "比四月如何？"):
+            self.assertIsNone(explicit_direction(text))
 
     def deliveries(self):
         return self.agent([

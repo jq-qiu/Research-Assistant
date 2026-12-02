@@ -13,7 +13,7 @@ from app.tools.registry import AskModel, InvalidPlan
 
 from . import coverage, hypotheses, rates, sales
 from .semantics import AXES, MEASURES, RATIOS, glossary, metric_for
-from .periods import MONTH, explicit_months, follow_periods, resolve_periods
+from .periods import MONTH, MONTH_COMPARISON, explicit_months, follow_periods, resolve_periods
 
 
 class Goal(Arguments):
@@ -113,10 +113,11 @@ def candidate(question: str) -> bool:
 def explicit_direction(question: str) -> str | None:
     """只补充题面明确的单一涨跌方向，否定、反问和多个方向保留澄清。"""
     text = "".join(question.split())
-    if re.search("没|未|并非|不|是否|还是|没有", text):
+    if re.search("没|未|并非|不|是否|还是|吗", text):
         return None
-    up = bool(re.search("升高|上升|走高|变高|提高|增加|上涨|增长|攀升", text))
-    down = bool(re.search("降低|下降|走低|变低|减少|下跌|下滑|回落", text))
+    comparisons = MONTH_COMPARISON.findall(text)
+    up = "高" in comparisons or bool(re.search("升高|上升|走高|变高|提高|增加|上涨|增长|攀升", text))
+    down = "低" in comparisons or bool(re.search("降低|下降|走低|变低|减少|下跌|下滑|回落", text))
     if up == down:
         return None
     return "up" if up else "down"
