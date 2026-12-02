@@ -20,7 +20,7 @@ from evals.monthly_grading import report_error
 
 
 CASES = {
-    "august": (EXAMPLE, "08", "2018-07", "2018-08", "price_drop"),
+    "august": (EXAMPLE, "08", "2018-07", "2018-08", "window_sensitive"),
     "june": ("为什么 2018 年 6 月销售额下降？", "2018-06", "2018-05", "2018-06", "both_drop"),
     "growth": ("帮我分析 2017 年 8 月销售额下跌的原因", "2017-08", "2017-07", "2017-08", None),
 }
@@ -46,20 +46,14 @@ def check(catalog, key, result, events):
         errors.append(error)
     if sources != [tuple((i,) for i in range(1, len(facts)+1))]:
         errors.append("报告与引用不一致")
-    if direction is None:
+    if direction == "window_sensitive":
+        if revisions or len(facts) != 1 or result.calls != 1:
+            errors.append("窗口方向不稳时应停止下钻")
+    elif direction is None:
         if revisions or len(facts) != 1 or "未出现销售额下降" not in result.answer:
             errors.append("未纠正下跌假设")
     elif not revisions or direction not in revisions or len(facts) < 2:
         errors.append("未按证据下钻")
-    if key == "august":
-        expected = {"products", "customers", "orders", "order_items"}
-        if not expected.issubset({name for fact in facts for name in fact["tables"]}):
-            errors.append("缺少业务表")
-        if len(facts) != 5 or facts[-1]["rows"] != [["relogios_presentes", 521, 411, 9516479, 6976706]]:
-            errors.append("重点品类明细错误")
-        if not all(value in result.answer for value in ("+27,057.49", "-56,434.31", "-29,376.82",
-                                                        "新买家", "20,755.16", "25,397.73")):
-            errors.append("分解或交叉检查缺失")
     return errors
 
 

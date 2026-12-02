@@ -1,5 +1,6 @@
 """独立核对 Olist 月度报告。只接收评测参考行和运行结果，不调用线上报告渲染器。"""
 
+from calendar import monthrange
 from fractions import Fraction
 import re
 
@@ -13,6 +14,29 @@ UP = r"(?:上升|升高|提高|增加|增长|上涨)"
 DOWN = r"(?:下降|下滑|降低|减少|下跌)"
 ARROW = r"(?:→|->|至|到)"
 REFERENCE = re.compile(r"\[([0-9]+)\]")
+
+# 从公开快照逐笔读取订单、商品行和评分，按日截取后独立统计，不使用调查器的汇总查询。
+# 每行依次为原表天数、样本天数、最后下单日、两个窗口各自的样本数及金额分或命中数。
+WINDOWS = {
+    ("decline", "2018-07", "2018-08"): [[31, 31, 31, 5568, 78554248, 5386, 75608887],
+                                       [31, 29, 29, 6351, 83857664, 6340, 83703060]],
+    ("decline", "2018-05", "2018-06"): [[31, 31, 31, 6617, 95316341, 6479, 93416861],
+                                       [30, 30, 30, 6099, 85607786, 5976, 84076798]],
+    ("decline", "2017-07", "2017-08"): [[31, 31, 31, 3872, 48160452, 3729, 46462833],
+                                       [31, 31, 31, 4193, 55469970, 4050, 53479144]],
+    ("decline", "2018-05", "2018-07"): [[31, 31, 31, 6749, 97754469, 6617, 95316341],
+                                       [31, 31, 31, 6159, 86795346, 5846, 82314944]],
+    ("decline", "2018-04", "2018-06"): [[30, 30, 30, 6798, 97353409, 6563, 93833045],
+                                       [30, 30, 30, 6099, 85607786, 5976, 84076798]],
+    ("decline", "2018-03", "2018-05"): [[31, 31, 31, 7003, 95335625, 6839, 92896942],
+                                       [31, 31, 31, 6749, 97754469, 6617, 95316341]],
+    ("late", "2018-07", "2018-08"): [[31, 31, 31, 5565, 162, 5383, 155],
+                                     [31, 29, 29, 6351, 393, 6340, 393]],
+    ("late", "2018-05", "2018-06"): [[31, 31, 31, 6617, 442, 6479, 442],
+                                     [30, 30, 30, 6096, 71, 5973, 71]],
+    ("bad_review", "2018-03", "2018-04"): [[31, 31, 31, 6784, 1437, 6623, 1408],
+                                           [30, 30, 30, 6752, 797, 6519, 775]],
+}
 
 
 def normalize(text: str) -> str:
@@ -66,7 +90,7 @@ def check_rate(lines, mode, old, new, direction, days):
     corrections = [line for line in lines if "未出现预期" in line]
     expected = "上升" if direction == "up" else "下降"
     confirmed = delta > 0 if direction == "up" else delta < 0
-    if corrections != ([] if confirmed else [f"未出现预期的{expected},停止追查。"]):
+    if corrections != ([] if confirmed or direction is None else [f"未出现预期的{expected},停止追查。"]):
         return "报告未正确处理用户的涨跌前提"
     return ""
 
@@ -183,14 +207,79 @@ def check_sources(lines, evidence, totals, mode):
     return ""
 
 
+def check_windows(lines, mode, expected, windows, evidence):
+    """从独立参考行复算窗口报告。返回是否应暂停归因，以及评分错误。"""
+    limits = [monthrange(*map(int, row[0].split("-")))[1] for row in expected]
+    if all(w[1] == end for w, end in zip(windows, limits, strict=True)):
+        return False, ""
+    dates = "".join(f"{r[0]}原表{w[0]}/{end}天,入选{w[1]}天,最后下单日为{w[2]}日。"
+                    for r, w, end in zip(expected, windows, limits, strict=True))
+    if dates not in lines or (any(w[0] > w[1] for w in windows)
+                              and not any("不能据此断定数据丢失" in line for line in lines)):
+        return False, "未正确区分下单日和入选样本的覆盖"
+
+    old, new = expected
+    sales = mode == "decline"
+    delta = new[3] - old[3] if sales else Fraction(new[2], new[1]) - Fraction(old[2], old[1])
+    end = min(w[2] for w in windows)
+    actual = [line for line in lines if line.startswith("两月均取")]
+    checks = []
+    changed = False
+    for day, pos in ((end, 3), (end-1, 5)):
+        (n, a), (k, b) = (w[pos:pos+2] for w in windows)
+        label = f"两月均取1–{day}日,"
+        if sales:
+            diff = b - a
+            pct = rf"\+{percent(Fraction(diff, a))}" if diff >= 0 else "-" + percent(Fraction(-diff, a))
+            checks.append(label + rf"商品额{money(a)}{ARROW}{money(b)}雷亚尔\({pct}%\)。")
+        else:
+            diff = Fraction(b, k) - Fraction(a, n)
+            checks.append(label + rf"命中数/样本数为{a}/{n}{ARROW}{b}/{k},比率{change_words(diff)}。")
+        changed |= change_words(diff) != change_words(delta)
+    if len(actual) != 2 or not all(re.fullmatch(rule, line) for rule, line in zip(checks, actual)):
+        return False, "同期复算的日期、数值或方向错误"
+    if not changed:
+        return False, "窗口方向一致却停止调查" if any("暂停整月归因" in line for line in lines) else ""
+    if (len(evidence) != 1 or REFERENCE.findall("".join(lines)) != ["1"]
+            or not any("涨跌方向随比较窗口改变,暂停整月归因" in line for line in lines)
+            or any(re.search("贡献|降幅来自|假设核验|原因是|导致", line) for line in lines)):
+        return True, "未明确说明反转或仍在归因"
+    if not sales:
+        prefix = re.match(rf"{new[0]}(?:比|较|相比){old[0]},?", lines[0])
+        if not prefix:
+            return True, "报告目标月或基准月不符"
+        return True, check_rate([lines[0][prefix.end():], *lines[1:]], mode, old, new, None, None)
+    sign = r"\+" if delta >= 0 else "-"
+    header = (rf"按库内现有记录,{new[0]}比{old[0]}{change_words(delta)}{money(abs(delta))}"
+              rf"\({sign}{percent(Fraction(abs(delta), old[3]))}%\)。\[1\]")
+    amounts = rf"商品额{money(old[3])}{ARROW}{money(new[3])},订单{old[1]}{ARROW}{new[1]}单。"
+    if (not re.fullmatch(header, lines[0])
+            or lines[1] != "全站已签收订单,按下单月计算商品额,不含运费,单位为巴西雷亚尔。"
+            or sum(bool(re.fullmatch(amounts, line)) for line in lines) != 1):
+        return True, "原始销售额比较、口径或引用错误"
+    return True, ""
+
+
 def report_error(result, mode, expected, *, direction=None, days=None):
     """以独立参考行核对汇总证据，再按字段核对交付文字和下钻引用。"""
-    if len(expected) != 2 or not result.evidence or result.evidence[0].get("data", {}).get("rows") != expected:
+    if len(expected) != 2 or not result.evidence:
+        return "缺少两期汇总证据"
+    old, new = expected
+    key = (mode, old[0], new[0])
+    rows = expected
+    if mode in {"decline", "late", "bad_review"}:
+        if key not in WINDOWS:
+            return "缺少独立窗口参考统计"
+        rows = [r + w for r, w in zip(expected, WINDOWS[key], strict=True)]
+    if result.evidence[0].get("data", {}).get("rows") != rows:
         return "两期原始统计或月份与参考值不符"
     lines = [normalize(line) for line in result.answer.splitlines() if line.strip()]
     if len(lines) < 2:
         return "报告缺少两期比较或统计明细"
-    old, new = expected
+    if key in WINDOWS:
+        stopped, error = check_windows(lines, mode, expected, WINDOWS[key], result.evidence)
+        if error or stopped:
+            return error
     prefix = re.match(rf"{new[0]}(?:比|较|相比){old[0]},?", lines[0])
     if not prefix:
         return "报告目标月或基准月不符"
