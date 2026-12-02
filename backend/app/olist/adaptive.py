@@ -10,7 +10,7 @@ from app.tools.registry import InvalidVerdict, MalformedVerdict, Review, ToolReg
 
 from .agent import Clarification, Decision, METRICS
 from .catalog import Catalog, TABLES
-from .experiments import consistent, experiment_tools, reconcile, totals, validate_sample
+from .experiments import consistent, experiment_tools, reconcile, sufficient, totals, validate_sample
 from .rates import matches, points, rate
 
 
@@ -21,9 +21,11 @@ PROMPT = """你负责调查一个两期比率变化。只使用给出的只读�
 entity（期内唯一键）、hit（命中为 1，否则 0）、a（分组列）、可选 b（第二种分组列）。
 按题意限定两期。每个统计对象每期一行，正确处理一对多和未命中记录，不按期次或分组汇总。
 axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。没有指定分组时选择有业务意义的低基数维度。
+用户要求发现主要解释就停止时，用 stop_when 声明判据。构成选 major_mix，组内变化选 major_within，
+任一选 major_either。可选维度应提前放在样本查询里。其他情况选 model。
 3. 看返回的 confirmed。若为 false，立即结束。否则先选一个最有解释力的假设，调用 test_factor。
 根据 mix、within、leading 判断是否要换另一个维度验证。遵守用户明确的分组要求，不要把重叠的贡献相加。
-4. 要检验去掉重点组之后的趋势时，使用 probe_driver，test_id 为 test_factor 返回的 evidence_id。
+4. 仅在用户要求剔除重点组或检验剔除后趋势时使用 probe_driver，test_id 为 test_factor 返回的 evidence_id。
 工具调用的依赖必须来自已成功返回的上一批，不能猜编号。若修改样本查询，先前所有检验均作废。
 5. 证据够用后只回复“完成”。程序输出统计数字、结论和引用。不要编造原因、数据或样本。
 """
@@ -45,6 +47,16 @@ def stats(rows, index):
             for r in rows]
 
 
+def requires_probe(question):
+    return bool(re.search(r"(?<!不)(?:剔除|去掉|移除|排除|去除|拿掉)", question))
+
+
+def submit_when(scope, evidence):
+    last = evidence[-1]
+    return (last["name"] == "test_factor" and last["data"]["sufficient"]
+            and not requires_probe(scope["question"]))
+
+
 def verify(scope, evidence, gaps):
     # 新样本启动新的证据链，先前的查询仅供审计。
     start = next((i for i in range(len(evidence), 0, -1) if evidence[i-1]["name"] == "compare_rate"), None)
@@ -61,6 +73,7 @@ def verify(scope, evidence, gaps):
     confirmed = matches(args, rows)
     lines = [f"{args['metric']}变化 {points(delta)}。[{start}]", *stats(data["rows"], start)]
     groups, probes = {}, set()
+    reached = False
     try:
         for i, item in enumerate(evidence[start:], start+1):
             params, fact = item["arguments"], item["data"]
@@ -71,6 +84,7 @@ def verify(scope, evidence, gaps):
                 if params["sample_id"] != start or axis in (g[0] for g in groups.values()):
                     raise ToolError("分组重复或与汇总不是同一批样本。")
                 mix, within, driver = consistent(rows, fact["rows"])
+                reached |= sufficient(args["stop_when"], rows, mix, within)
                 groups[i] = (axis, driver)
                 label = args["axes"]["ab".index(axis)]
                 mixing = params["hypothesis"] == "mix"
@@ -98,9 +112,14 @@ def verify(scope, evidence, gaps):
         lines.append(f"未出现预期的{trend}，停止追查。")
     elif not groups:
         return Review("missing_test", feedback="请用 test_factor 对当前样本至少检验一种分组假设。")
-    elif not probes and re.search(r"(?<!不)(?:剔除|去掉|移除|排除)", scope["question"]):
+    elif args["stop_when"] != "model" and not reached and len(groups) < len(args["axes"]):
+        return Review("missing_alternative", feedback="尚未达到主要因素判据，请检验另一个未查维度。")
+    elif not probes and requires_probe(scope["question"]):
         return Review("missing_probe", feedback="用户要求复查，请对已检验的分组调用 probe_driver。")
     else:
+        if args["stop_when"] != "model":
+            name = {"major_mix": "样本构成", "major_within": "组内变化", "major_either": "构成或组内变化"}[args["stop_when"]]
+            lines.append(f"{name}{'达到' if reached else '未达到'}主要因素判据（同向贡献至少为总变化的一半）。")
         lines.append("贡献按先改变样本构成、再改变组内比率计算。各维度不能相加，差异不能证明因果。")
     return Review("rate_experiment", "\n".join(lines), facts=tuple(e["data"] for e in evidence[start-1:]),
                   sources=tuple((i,) for i in range(start, len(evidence)+1)))
@@ -129,4 +148,5 @@ def adaptive_registry(catalog: Catalog, *, semantic_review: bool = True) -> Tool
 
     return ToolRegistry(*experiment_tools(catalog),
                         Tool("clarify_analysis", "请用户补充缺少的业务条件或字段", Clarification, clarify, evidence=False),
-                        dataset_version=catalog.version, verifier=verify, reviewer=review if semantic_review else None)
+                        dataset_version=catalog.version, verifier=verify, reviewer=review if semantic_review else None,
+                        submit_when=submit_when)

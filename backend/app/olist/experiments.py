@@ -21,6 +21,8 @@ from .rates import components, matches, points, rate
 class Sample(Arguments):
     metric: str = Field(min_length=1, max_length=42)
     direction: Literal["up", "down"]
+    stop_when: Literal["model", "major_mix", "major_within", "major_either"] = Field(
+        default="model", description="用户要求找到主要因素就停止时，选构成、组内变化或任一达到一半。否则选 model")
     periods: list[str] = Field(min_length=2, max_length=2, description="明确的前后两个 YYYY-MM，时间升序")
     axes: list[str] = Field(min_length=1, max_length=2, description="分组 a、b 对应的中文名称，按列顺序")
     sql: str = Field(min_length=1, max_length=2600, description="每个样本一行，依次输出 period, entity, hit, a 及可选 b")
@@ -90,6 +92,12 @@ def consistent(rows, groups):
     return sum(p[1] for p in parts), sum(p[2] for p in parts), driver
 
 
+def sufficient(rule, rows, mix, within):
+    delta = rate(rows[1]) - rate(rows[0])
+    effects = {"major_mix": (mix,), "major_within": (within,), "major_either": (mix, within)}
+    return any(v * delta > 0 and 2 * abs(v) >= abs(delta) for v in effects.get(rule, ()))
+
+
 def reconcile(driver, rows, remaining):
     if (not driver.comparable or [r[0] for r in rows] != [r[0] for r in remaining]
             or tuple((r[1], r[2]) for r in remaining) != driver.remaining
@@ -142,7 +150,8 @@ def experiment_tools(catalog: Catalog):
             raise ToolError("分组存在空值，请明确缺失组的处理方法。")
         mix, within, driver = consistent(rows, fact["rows"])
         fact.update(mix=points(mix), within=points(within), leading=driver.label,
-                    contribution=points(driver.contribution), comparable=driver.comparable)
+                    contribution=points(driver.contribution), comparable=driver.comparable,
+                    sufficient=sufficient(spec.stop_when, rows, mix, within))
         return Output(f"检验{spec.axes[pos]}的构成及组内变化", fact)
 
     async def probe(args: Probe, ctx: EvidenceContext):

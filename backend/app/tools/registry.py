@@ -45,7 +45,8 @@ class ToolRegistry:
                  remember: Callable[[dict, list[dict]], dict] | None = None,
                  recall_mode: Callable[[str], str | None] | None = None,
                  scope_only: Callable[[str, dict], bool] | None = None,
-                 locked_filters: dict[str, str] | None = None):
+                 locked_filters: dict[str, str] | None = None,
+                 submit_when: Callable[[dict, list[dict]], bool] | None = None):
         self._tools: dict[str, Tool] = {}
         self.dataset_version = dataset_version
         self.locked_filters = dict(locked_filters or {})
@@ -55,6 +56,7 @@ class ToolRegistry:
         self.scope_only = scope_only
         self.planner = planner
         self.schedule = schedule
+        self.submit_when = submit_when
         self.verifier = verifier
         self.reviewer = reviewer
         for tool in tools:

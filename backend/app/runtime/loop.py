@@ -250,6 +250,10 @@ class RunGraph:
             return "tools"
         if state.turns >= self.budget.max_turns:
             return self.finish("stopped", "turn_limit", "已达到最大模型轮数，未生成最终回答。")
+        # 已达到明确停止条件时直接送审。只有核验器有权交付结果。
+        if (self.registry.submit_when and self.registry.verifier and len(state.evidence) > p.last_count
+                and self.registry.submit_when(p.scope, state.evidence)):
+            return "verify"
         # 补查命中缺口后直接复审。仅余最后一轮时，把它留给已经具备交付条件的报告。
         if (self.registry.verifier and self.registry.reviewer and len(state.evidence) > p.last_count
                 and (p.gaps or state.turns + 1 == self.budget.max_turns)):

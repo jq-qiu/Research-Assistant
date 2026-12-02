@@ -98,6 +98,22 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_steps(COMPARE, GROUP, PROBE, limit=2)
         self.assertEqual((result.status, result.reason, result.calls), ("stopped", "call_limit", 2))
 
+    async def test_explicit_threshold_submits_but_does_not_skip_required_probe(self):
+        compare = request("compare_rate", **dict(SPEC, stop_when="major_within"))
+        result = await self.run_steps(compare, GROUP, APPROVED, question="找到主要的组内因素就停止")
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 3))
+        self.assertIn("组内变化达到主要因素判据", result.answer)
+        result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED)
+        self.assertEqual((result.status, result.calls), ("completed", 3))
+
+    async def test_weak_factor_must_not_end_early(self):
+        compare = request("compare_rate", **dict(SPEC, stop_when="major_mix"))
+        other = request("test_factor", sample_id=1, axis="b", hypothesis="mix")
+        result = await self.run_steps(compare, GROUP, DONE, other, DONE, APPROVED, question="寻找起主要作用的构成因素")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("样本构成未达到主要因素判据", result.answer)
+        self.assertIn("missing_alternative", [e.data["code"] for e in self.events if e.kind == "verification.failed"])
+
     async def test_malformed_review_is_retried_once_only_with_budget(self):
         malformed = {"content": "{}"}
         summary = request("compare_rate", **dict(SPEC, direction="down"))

@@ -7,11 +7,45 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock
+
+from app.olist.adaptive import adaptive_prompt, adaptive_registry
+from app.runtime.agent import Agent
+from tests.test_olist import APPROVED
+from tests.test_semantic import request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
 from adaptive_cases import CASES, ddl, expected
 from check_adaptive import FIELDS, grade
+from check_branching import QUESTION, database, grade as grade_branch
+from check_unseen_db import build
 from compare_adaptive import compare
+
+
+class BranchReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_same_script_stops_at_different_steps_on_real_queries(self):
+        for swap in (False, True):
+            with self.subTest(swap=swap), TemporaryDirectory() as folder:
+                catalog = build(Path(folder), "connections", database(swap))
+                # 两份数据使用同一段模型回复，是否发起第三次查询由实际聚合结果决定。
+                actions = iter([
+                    request("compare_rate", metric="断开比例", direction="up", periods=["2025-01", "2025-02"],
+                            axes=["终端类型", "网络类型"], stop_when="major_mix",
+                            sql="SELECT month AS period, session_id AS entity, dropped AS hit, "
+                                "terminal AS a, network AS b FROM connection"),
+                    request("test_factor", sample_id=1, axis="a", hypothesis="mix"),
+                    request("test_factor", sample_id=1, axis="b", hypothesis="mix"),
+                ])
+
+                async def respond(messages, **kwargs):
+                    return APPROVED if kwargs["json_output"] else next(actions)
+
+                model = AsyncMock()
+                model.chat.side_effect = respond
+                agent = Agent(model, adaptive_registry(catalog), adaptive_prompt(catalog))
+                result = await agent.run(QUESTION)
+                self.assertEqual(grade_branch(result, swap), "", result.answer)
+                self.assertEqual(result.calls, 3 if swap else 2)
 
 
 class AdaptiveEvalTests(unittest.TestCase):
