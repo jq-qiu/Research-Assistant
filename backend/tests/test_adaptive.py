@@ -40,9 +40,10 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.model = AsyncMock()
         self.events = []
 
-    async def run_steps(self, *replies, question="调查取消率上升，剔除重点组复查", limit=12):
+    async def run_steps(self, *replies, question="调查取消率上升，剔除重点组复查", limit=12, turns=8):
         self.model.chat.side_effect = replies
-        agent = Agent(self.model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog), Budget(max_calls=limit))
+        agent = Agent(self.model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog),
+                      Budget(max_calls=limit, max_turns=turns))
         return await agent.run(question, on_event=self.events.append)
 
     async def test_hypothesis_refuted_then_another_axis_and_probe(self):
@@ -96,6 +97,19 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_limits_cannot_be_bypassed_by_extra_probe(self):
         result = await self.run_steps(COMPARE, GROUP, PROBE, limit=2)
         self.assertEqual((result.status, result.reason, result.calls), ("stopped", "call_limit", 2))
+
+    async def test_malformed_review_is_retried_once_only_with_budget(self):
+        malformed = {"content": "{}"}
+        summary = request("compare_rate", **dict(SPEC, direction="down"))
+        result = await self.run_steps(summary, DONE, malformed, APPROVED)
+        self.assertEqual((result.status, result.turns, result.calls), ("completed", 4, 1))
+        self.assertEqual(sum(e.kind == "verification.retry" for e in self.events), 1)
+        for turns in (3, 4, 8):
+            result = await self.run_steps(summary, DONE, malformed, malformed, turns=turns)
+            self.assertEqual((result.reason, result.turns), ("invalid_verdict", min(turns, 4)))
+        clarification = {"content": '{"decision":"clarify","feedback":"请明确范围"}'}
+        result = await self.run_steps(summary, DONE, clarification)
+        self.assertEqual((result.status, result.turns), ("needs_input", 3))
 
     def test_sample_shape_and_identity(self):
         for sql in (SPEC["sql"] + " LIMIT 3", SPEC["sql"] + "; DELETE FROM orders",

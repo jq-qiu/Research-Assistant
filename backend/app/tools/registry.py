@@ -10,6 +10,10 @@ class InvalidVerdict(Exception):
     """审查协议出错，不把模型原文放进事件、会话或最终答案。"""
 
 
+class MalformedVerdict(InvalidVerdict):
+    """审查响应格式无法解析。仅在明确区分格式错误的审查器中允许一次重取。"""
+
+
 class InvalidPlan(Exception):
     """任务规划的结构无效，禁止继续执行。"""
 

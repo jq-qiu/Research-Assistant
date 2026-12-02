@@ -11,7 +11,7 @@ from langgraph.types import Command, interrupt
 
 from app.models.usage import UsageSink
 from app.tools.base import NeedsInput
-from app.tools.registry import InvalidPlan, InvalidVerdict, ToolRegistry
+from app.tools.registry import InvalidPlan, InvalidVerdict, MalformedVerdict, ToolRegistry
 
 from .budget import Budget
 from .checkpoint import CheckpointError, restore, snapshot
@@ -313,12 +313,17 @@ class RunGraph:
             if state.turns >= self.budget.max_turns:
                 return self.finish("stopped", "turn_limit", "轮次不足，未完成模型审查。")
             candidate = review
-            try:
-                review = await self.registry.reviewer(p.question, p.history, p.scope, candidate,
-                                                      lambda m: self.structured("verifier", m))
-            except InvalidVerdict:
-                state.emit("verification.failed", code="invalid_verdict")
-                return self.finish("failed", "invalid_verdict", "审查结果或证据编号无效，未交付报告。")
+            for attempt in range(2):
+                try:
+                    review = await self.registry.reviewer(p.question, p.history, p.scope, candidate,
+                                                          lambda m: self.structured("verifier", m))
+                    break
+                except InvalidVerdict as exc:
+                    if isinstance(exc, MalformedVerdict) and not attempt and state.turns < self.budget.max_turns:
+                        state.emit("verification.retry", code="malformed_verdict")
+                        continue
+                    state.emit("verification.failed", code="invalid_verdict")
+                    return self.finish("failed", "invalid_verdict", "审查结果或证据编号无效，未交付报告。")
             if review.feedback:
                 p.rejected = candidate.answer
                 p.gaps.append(review.code)

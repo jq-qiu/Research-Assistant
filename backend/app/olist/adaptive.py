@@ -6,7 +6,7 @@ import re
 from pydantic import ValidationError
 
 from app.tools.base import NeedsInput, Tool, ToolError
-from app.tools.registry import InvalidVerdict, Review, ToolRegistry
+from app.tools.registry import InvalidVerdict, MalformedVerdict, Review, ToolRegistry
 
 from .agent import Clarification, Decision, METRICS
 from .catalog import Catalog, TABLES
@@ -118,7 +118,7 @@ def adaptive_registry(catalog: Catalog, *, semantic_review: bool = True) -> Tool
         try:
             decision = Decision.model_validate_json(result)
         except ValidationError:
-            raise InvalidVerdict from None
+            raise MalformedVerdict from None
         if decision.decision == "approve":
             return candidate
         if not decision.feedback.strip():
