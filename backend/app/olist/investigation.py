@@ -11,7 +11,7 @@ from app.retrieval.hybrid import HybridSearch
 from app.tools.base import Arguments, NeedsInput
 from app.tools.registry import AskModel, InvalidPlan
 
-from . import hypotheses, rates, sales
+from . import coverage, hypotheses, rates, sales
 from .semantics import AXES, MEASURES, RATIOS, glossary, metric_for
 from .periods import MONTH, explicit_months, follow_periods, resolve_periods
 
@@ -65,6 +65,11 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
     goal = {**scope, "target": rows[1][0], "baseline": rows[0][0]}
     goal.pop("knowledge", None)
     goal.pop("prior_period", None)
+    if coverage.assess(scope["mode"], rows).blocked:
+        sales_mode = scope["mode"] == "decline"
+        return {"goal": goal, "metric": "goods_cents" if sales_mode else scope["mode"],
+                "population": "delivered" if sales_mode else metric_for(scope).definition,
+                "findings": {"window_sensitive": True, "tests": []}, "evidence_ids": [1]}
     tests = hypotheses.assess(scope, evidence)
     sources = sorted({1, *(t["source"] for t in tests)})
     checks = [{k: v for k, v in t.items() if k != "value"} for t in tests]

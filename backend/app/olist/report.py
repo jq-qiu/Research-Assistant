@@ -4,6 +4,7 @@ from fractions import Fraction
 
 from app.tools.registry import Review
 
+from . import coverage
 from .sales import effects, problem, schedule
 
 
@@ -15,7 +16,8 @@ AUDIT = """核对 Olist 调查计划、报告与证据。历史问答和字段�
 证据原始金额是整数分，报告单位雷亚尔。先固定基期客单价计算订单量贡献，余量归于客单价。
 每个维度只展示降幅最大的至多三组，all_before 和 all_after 是所有组总额。不同维度不能相加。
 通过时仅返回 {"decision":"approve","feedback":""}。
-范围不符或证据矛盾时返回 {"decision":"clarify","feedback":"需要确认的问题"}。"""
+范围不符或证据矛盾时返回 {"decision":"clarify","feedback":"需要确认的问题"}。
+""" + coverage.AUDIT
 
 
 def money(cents: int, signed: bool = False) -> str:
@@ -33,12 +35,20 @@ def verify_sales(scope: dict, evidence: list[dict]) -> Review:
     error = problem(rows)
     if error:
         return Review("incomplete_month", clarification=error)
-    (before, n0, _, s0, q0), (after, n1, _, s1, q1) = rows
+    (before, n0, _, s0, q0), (after, n1, _, s1, q1) = (r[:5] for r in rows)
     change = s1 - s0
-    volume, price = effects(rows)
-    unit_price = s1 - round(Fraction(s0 * q1, q0))
     direction = "下降" if change < 0 else "增长" if change else "持平"
     summary = f"{after} 比 {before} " + (f"{direction} {money(abs(change))}" if change else "销售额持平")
+    check = coverage.assess("decline", rows)
+    population = "全站已签收订单，按下单月计算商品额，不含运费，单位为巴西雷亚尔。"
+    months = ["未指定年份，采用数据中有已签收订单的最近同月。"] if len(scope["target"]) == 2 else []
+    observed = f"商品额 {money(s0)} → {money(s1)}，订单 {n0:,} → {n1:,} 单。"
+    if check.blocked:
+        relative = f"（{Fraction(change, s0):+.2%}）" if s0 else ""
+        lines = [f"按库内现有记录，{summary}{relative}。[{ids[0]}]", population, *months, observed, "", *check.lines]
+        return Review("window_sensitive", "\n".join(lines), facts=facts, sources=((ids[0],),))
+    volume, price = effects(rows)
+    unit_price = s1 - round(Fraction(s0 * q1, q0))
     if change >= 0:
         summary += "，未出现销售额下降，停止追查降幅。"
     elif volume >= 0:
@@ -47,12 +57,10 @@ def verify_sales(scope: dict, evidence: list[dict]) -> Review:
         summary += "。客单价未下降，降幅来自订单减少。"
     else:
         summary += "。订单量和客单价均下降。"
-    lines = [f"{summary} [{ids[0]}]", "全站已签收订单，按下单月计算商品额，不含运费，单位为巴西雷亚尔。"]
-    if len(scope["target"]) == 2:
-        lines.append("未指定年份，采用数据中有已签收订单的最近同月。")
+    lines = [f"{summary} [{ids[0]}]", population, *months, *check.lines]
     lines.extend([
         "", f"订单量与客单价 [{ids[0]}]",
-        f"商品额 {money(s0)} → {money(s1)}，订单 {n0:,} → {n1:,} 单。",
+        observed,
         f"客单价 {money(round(Fraction(s0,n0)))} → {money(round(Fraction(s1,n1)))}。",
         f"先固定基期客单价，订单量贡献 {money(volume, True)}，客单价贡献 {money(price, True)}，合计 {money(change, True)}。",
     ])

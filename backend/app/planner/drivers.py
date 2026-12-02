@@ -17,7 +17,7 @@ class Driver:
 
 def leading_group(totals: list, groups: list) -> Driver | None:
     """从已对账的组中取同向净贡献最大的一组，并独立计算剔除后的样本数和命中数。"""
-    (_, n0, h0, _), (_, n1, h1, _) = totals
+    (_, n0, h0), (_, n1, h1) = (row[:3] for row in totals)
     change = Fraction(h1, n1) - Fraction(h0, n0)
     if not change or not groups:
         return None

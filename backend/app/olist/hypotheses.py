@@ -55,7 +55,7 @@ def assess(scope: dict, evidence: list[dict]) -> list[dict]:
 
 
 def explain(scope: dict, evidence: list[dict], review: Review) -> Review:
-    if not review.answer or not scope.get("hypotheses"):
+    if not review.answer or review.code == "window_sensitive" or not scope.get("hypotheses"):
         return review
     tests = assess(scope, evidence)
     rule = "与净变化同向且贡献至少达到净变化的一半" if scope.get("major") else "贡献与净变化同向"

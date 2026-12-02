@@ -55,6 +55,7 @@ RATIOS = {
     "bad_review": Metric(
         "差评订单率", "按下单月统计有有效评分的已签收订单。每单取最低评分，1 至 2 星计为差评。",
         f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
+            CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d,
             {BASKET} AS basket, r.score<=2 AS hit
             FROM orders o JOIN (
                 SELECT order_id, MIN(review_score) AS score FROM reviews
@@ -72,6 +73,7 @@ RATIOS = {
     "late": Metric(
         "物流延迟率", "按下单月统计已签收且实际与预计送达日期齐全的订单，实际送达日晚于预计日计为延迟。",
         f"""SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,
+            CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d,
             {BASKET} AS basket, date(o.order_delivered_customer_date)>date(o.order_estimated_delivery_date) AS hit
             FROM orders o LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)
             WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)

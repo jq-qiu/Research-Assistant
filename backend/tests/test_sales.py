@@ -212,7 +212,8 @@ class SalesTests(unittest.IsolatedAsyncioTestCase):
             step = next(s for s in schedule(scope, facts, set()) if s["status"] == "ready")
             facts.append({"data": {"sql": step["arguments"]["sql"], "rows": rows}})
 
-        attach([["2018-07", 3, 3, 600, 3], ["2018-08", 3, 3, 300, 3]])
+        attach([["2018-07", 3, 3, 600, 3, 1, 1, 3, 3, 600, 0, None],
+                ["2018-08", 3, 3, 300, 3, 1, 1, 3, 3, 300, 0, None]])
         attach([[k, 200, 100, 1, 1, 600, 300] for k in "ABC"])
         self.assertEqual([s["id"] for s in schedule(scope, facts, set())], ["summary", "categories", "report"])
         self.assertTrue(verify_sales(scope, facts).answer)

@@ -6,6 +6,7 @@ import re
 from app.planner.drivers import leading_group
 from app.tools.registry import Review
 
+from . import coverage
 from .periods import MONTH, periods_sql
 from .semantics import DIMENSIONS, RATIO_AXES, metric_for
 from .steps import QueryPlan
@@ -19,12 +20,15 @@ AUDIT = """核对用户问题、scope、报告和本轮汇总证据。只返回 
 若有剔除组的复查证据，按月核对剩余样本数与命中数，允许剔除后趋势反转。
 报告中的百分点使用未舍入的原始比率计算。不同维度相互重叠，不能相加或声称业务因果。
 通过返回 {"decision":"approve","feedback":""}，口径不符时返回 {"decision":"clarify","feedback":"需要确认的问题"}。
+""" + coverage.AUDIT + """
 本次口径如下。
 """
 
 
 def query(scope: dict, axis: str | None = None, *, exclude: str | None = None) -> str:
     metric = metric_for(scope)
+    if scope["mode"] in coverage.ORDER_MODES and axis is None and exclude is None:
+        return coverage.summary_sql(scope, metric.samples)
     source = f"{periods_sql(scope)}, samples AS ({metric.samples})"
     if axis is not None and axis not in LABELS:
         raise ValueError("不支持的分组维度")
@@ -44,9 +48,14 @@ def query(scope: dict, axis: str | None = None, *, exclude: str | None = None) -
     FROM periods p JOIN samples s ON s.m=p.month GROUP BY s.{axis} ORDER BY label"""
 
 
-def problem(rows: list) -> str:
+def problem(rows: list, mode: str = "") -> str:
+    if mode in coverage.ORDER_MODES:
+        if any(len(row) != 11 for row in rows):
+            return "缺少下单日覆盖信息，无法核实时间范围。"
+        if error := coverage.empty_month(rows, "符合口径的有效样本"):
+            return error
     if len(rows) != 2 or any(not m or len(m) != 7 or not re.fullmatch(MONTH, m) or not n
-                             or hits is None or not 0 <= hits <= n for m, n, hits, _ in rows):
+                             or hits is None or not 0 <= hits <= n for m, n, hits, *_ in rows):
         return "至少一期缺少有效样本，无法计算比率。请指定有数据的两个月。"
     if rows[0][0] >= rows[1][0]:
         return "请指定早于调查月的基准月。"
@@ -83,7 +92,8 @@ def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
     metric = metric_for(scope)
     plan = QueryPlan({**LABELS, "summary": f"核对{metric.name}和样本量", "probe": "剔除重点组复查趋势"}, evidence)
     rows = plan.add("summary", query(scope), "summary", [])
-    if rows and not problem(rows) and matches(scope, rows):
+    if (rows and not problem(rows, scope["mode"]) and matches(scope, rows)
+            and not coverage.assess(scope["mode"], rows).blocked):
         for axis in scope["focus"] or ["regions"]:
             groups = plan.add(axis, query(scope, axis), "rate_confirmed", ["summary"])
             if not groups:
@@ -112,7 +122,7 @@ def verify(scope: dict, evidence: list[dict]) -> Review:
     ids = [s["evidence_ids"][0] for s in steps]
     facts = tuple(evidence[i-1]["data"] for i in ids)
     rows = facts[0]["rows"]
-    error = problem(rows)
+    error = problem(rows, scope["mode"])
     if error:
         return Review("incomplete_period", clarification=error)
     metric = metric_for(scope)
@@ -121,6 +131,11 @@ def verify(scope: dict, evidence: list[dict]) -> Review:
     lines = [f"{new[0]} 比 {old[0]}，{metric.name}变化 {points(change)}。[{ids[0]}]",
              f"{old[2]:,}/{old[1]:,}（{rate(old):.3%}）→ {new[2]:,}/{new[1]:,}（{rate(new):.3%}）。",
              metric.definition]
+    check = coverage.assess(scope["mode"], rows)
+    if check.lines:
+        lines.extend(["", *check.lines])
+    if check.blocked:
+        return Review("window_sensitive", "\n".join(lines), facts=facts, sources=((ids[0],),))
     if not matches(scope, rows):
         expected = "上升" if scope["direction"] == "up" else "下降"
         lines.append(f"未出现预期的{expected}，停止追查。")

@@ -3,7 +3,8 @@
 import re
 from fractions import Fraction
 
-from .periods import MONTH, periods_sql
+from . import coverage
+from .periods import MONTH
 from .steps import QueryPlan
 
 
@@ -14,12 +15,12 @@ FOCUS_SHARE = Fraction(1, 2)
 
 
 def overview(scope: dict) -> str:
-    return f"""{periods_sql(scope)}
-    SELECT p.month, COUNT(o.order_id) AS orders, COUNT(t.goods_cents) AS priced,
-           SUM(t.goods_cents) AS cents, SUM(t.items) AS units
-    FROM periods p LEFT JOIN orders o ON o.order_status='delivered'
-      AND substr(o.order_purchase_timestamp,1,7)=p.month
-    LEFT JOIN order_totals t ON t.order_id=o.order_id GROUP BY p.seq,p.month ORDER BY p.seq"""
+    return coverage.summary_sql(scope, """
+        SELECT substr(o.order_purchase_timestamp,1,7) AS m,
+               CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d,
+               t.goods_cents AS cents, t.items AS units
+        FROM orders o LEFT JOIN order_totals t USING(order_id)
+        WHERE o.order_status='delivered' AND substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)""")
 
 
 def breakdown(axis: str, old: str, new: str) -> str:
@@ -55,8 +56,10 @@ def breakdown(axis: str, old: str, new: str) -> str:
 
 
 def problem(rows: list) -> str:
-    if len(rows) != 2 or any(not r[0] or len(r[0]) != 7 or not re.fullmatch(MONTH, r[0]) or not r[1] for r in rows):
+    if len(rows) != 2 or any(len(r) != 12 or not r[0] or len(r[0]) != 7 or not re.fullmatch(MONTH, r[0]) for r in rows):
         return "两期中至少一个月没有已签收订单，无法比较。请指定有数据的两个月。"
+    if error := coverage.empty_month(rows, "已签收订单"):
+        return error
     if rows[0][0] >= rows[1][0]:
         return "请提供早于调查月份的基准月。"
     if any(r[1] != r[2] or r[3] is None or not r[4] for r in rows):
@@ -65,7 +68,7 @@ def problem(rows: list) -> str:
 
 
 def effects(rows: list) -> tuple[int, int]:
-    (_, n0, _, s0, _), (_, n1, _, s1, _) = rows
+    (_, n0, _, s0), (_, n1, _, s1) = (r[:4] for r in rows)
     # 先固定基期客单价改变订单数，余量归于客单价变化。只在分解完成时舍入到分。
     volume = round(Fraction(s0 * (n1 - n0), n0))
     return volume, s1 - s0 - volume
@@ -91,7 +94,7 @@ def schedule(scope: dict, evidence: list[dict], gaps: set[str]) -> list[dict]:
         return []
     plan = QueryPlan(LABELS, evidence)
     rows = plan.add("summary", overview(scope), "summary", [])
-    if rows and not problem(rows) and rows[1][3] < rows[0][3]:
+    if rows and not problem(rows) and rows[1][3] < rows[0][3] and not coverage.assess("decline", rows).blocked:
         volume, price = effects(rows)
         axes = []
         if price < 0:

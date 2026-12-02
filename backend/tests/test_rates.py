@@ -78,7 +78,8 @@ class RateTests(unittest.IsolatedAsyncioTestCase):
     def test_dominant_group_triggers_automatic_probe(self):
         scope = {"mode": "late", "direction": "up", "focus": [], "target": "2018-08",
                  "lag": 1, "baseline": "2018-07"}
-        evidence = [{"data": {"sql": rates.query(scope), "rows": [["2018-07", 10, 4, 1], ["2018-08", 10, 5, 1]]}},
+        evidence = [{"data": {"sql": rates.query(scope), "rows": [
+            ["2018-07", 10, 4, 1, 1, 1, 3, 10, 4, 0, None], ["2018-08", 10, 5, 1, 1, 1, 3, 10, 5, 0, None]]}},
                     {"data": {"sql": rates.query(scope, "regions"), "rows": [["甲", 5, 1, 5, 4], ["乙", 5, 3, 5, 1]]}}]
         probe = rates.schedule(scope, evidence, set())[2]
         self.assertEqual((probe["id"], probe["depends_on"]), ("probe", ["regions"]))
