@@ -18,6 +18,7 @@ class Source:
     grain: str
     fields: str
     key: str
+    many_per_order: bool = False
 
     @property
     def columns(self) -> list[str]:
@@ -30,13 +31,13 @@ SOURCES = {
                      "order_delivered_customer_date order_estimated_delivery_date", "order_id"),
     "order_items": Source("order_items", "每单多件，按 product_id 和 seller_id 关联商品及卖家",
                           "order_id order_item_id product_id seller_id price_cents freight_value_cents",
-                          "order_id,order_item_id"),
+                          "order_id,order_item_id", many_per_order=True),
     "payments": Source("order_payments", "每单可分多笔。payment_installments 是期数，原表存在 0，"
                        "不能将 0 归入 1 期或多期（>1）",
                        "order_id payment_sequential payment_type payment_installments payment_value_cents",
-                       "order_id,payment_sequential"),
+                       "order_id,payment_sequential", many_per_order=True),
     "reviews": Source("order_reviews", "每条评价一行，同一订单可能有多条评价",
-                      "order_id review_id review_score review_answer_timestamp", ""),
+                      "order_id review_id review_score review_answer_timestamp", "", many_per_order=True),
     "customers": Source("customers", "每个 customer_id 一行，跨订单识别同一买家用 customer_unique_id",
                         "customer_id customer_unique_id customer_state", "customer_id"),
     "products": Source("products", "每种商品一行，类别为葡萄牙语，可能为空",
@@ -44,17 +45,38 @@ SOURCES = {
     "sellers": Source("sellers", "每个卖家一行", "seller_id seller_state", "seller_id"),
 }
 
+@dataclass(frozen=True)
+class Amount:
+    name: str
+    table: str
+    detail: str
+    total: str
+
+
+GOODS = Amount("商品额（不含运费）", "order_items", "price_cents", "goods_cents")
+FREIGHT = Amount("运费", "order_items", "freight_value_cents", "freight_cents")
+PAID = Amount("支付额", "payments", "payment_value_cents", "paid_cents")
+AMOUNTS = (GOODS, FREIGHT, PAID)
+
+
+def amount_rules() -> str:
+    definitions = "。".join(f"{a.name}按 {a.table}.{a.detail} 汇总为 {a.total}" for a in AMOUNTS)
+    details = "、".join(name for name, source in SOURCES.items() if source.many_per_order)
+    return (f"金额以分存储。{definitions}。整单金额从 order_totals 读取，按订单号关联。"
+            f"{details} 每单可有多行。先分别按 order_id 汇总再关联，不能按金额去重。")
+
+
 # 两侧分别按订单汇总，再关联。没有明细的订单保留空值，不能当作零金额。
-TOTALS_SQL = """
+TOTALS_SQL = f"""
 CREATE TABLE order_totals AS
 WITH i AS (
-    SELECT order_id, COUNT(*) AS items, SUM(price_cents) AS goods_cents,
-           SUM(freight_value_cents) AS freight_cents FROM order_items GROUP BY order_id
+    SELECT order_id, COUNT(*) AS items, SUM({GOODS.detail}) AS {GOODS.total},
+           SUM({FREIGHT.detail}) AS {FREIGHT.total} FROM {GOODS.table} GROUP BY order_id
 ), p AS (
-    SELECT order_id, COUNT(*) AS payments, SUM(payment_value_cents) AS paid_cents
-    FROM payments GROUP BY order_id
+    SELECT order_id, COUNT(*) AS payments, SUM({PAID.detail}) AS {PAID.total}
+    FROM {PAID.table} GROUP BY order_id
 )
-SELECT o.order_id, i.items, i.goods_cents, i.freight_cents, p.payments, p.paid_cents
+SELECT o.order_id, i.items, i.{GOODS.total}, i.{FREIGHT.total}, p.payments, p.{PAID.total}
 FROM orders o LEFT JOIN i USING(order_id) LEFT JOIN p USING(order_id)
 """
 TOTALS = Source("", "每单一行，明细和支付各自预聚合，缺失为 NULL，商品额不含运费",

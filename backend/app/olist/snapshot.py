@@ -46,5 +46,6 @@ def snapshot_registry(catalog: Catalog) -> ToolRegistry:
             raise InvalidPlan
         return {"mode": "sql", "question": question}
 
-    return ToolRegistry(*sql_tools(catalog), dataset_version=catalog.version, planner=plan, verifier=verify,
+    return ToolRegistry(*sql_tools(catalog), dataset_version=catalog.version, planner=plan,
+                        verifier=partial(verify, olist=False),
                         reviewer=partial(review, catalog=catalog, sql_audit=AUDIT))

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.models.client import ModelClient
 from app.olist.agent import PROMPT, execute_sql, olist_registry
+from app.olist.amounts import amount_problem
 from app.olist.catalog import load_catalog
 from app.olist.questions import QUESTIONS
 from app.runtime.agent import Agent
@@ -81,10 +82,12 @@ async def run(args) -> int:
             else:
                 try:
                     record.update(execute_sql(catalog, SQL[key].strip()))
+                    if error := amount_problem(record):
+                        record["error"] = error
                 except ToolError as exc:
                     record["error"] = str(exc)
             record["elapsed_ms"] = round(1000 * (monotonic() - start))
-            record["passed"] = matches(key, record["rows"])
+            record["passed"] = not record.get("error") and matches(key, record["rows"])
             report["results"].append(record)
             print(key, "通过" if record["passed"] else "未通过", record.get("error", record.get("reason", "")),
                   record["rows"], flush=True)

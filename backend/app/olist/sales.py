@@ -4,6 +4,7 @@ import re
 from fractions import Fraction
 
 from . import coverage
+from .catalog import GOODS
 from .periods import MONTH
 from .steps import QueryPlan
 
@@ -15,10 +16,10 @@ FOCUS_SHARE = Fraction(1, 2)
 
 
 def overview(scope: dict) -> str:
-    return coverage.summary_sql(scope, """
+    return coverage.summary_sql(scope, f"""
         SELECT substr(o.order_purchase_timestamp,1,7) AS m,
                CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d,
-               t.goods_cents AS cents, t.items AS units
+               t.{GOODS.total} AS cents, t.items AS units
         FROM orders o LEFT JOIN order_totals t USING(order_id)
         WHERE o.order_status='delivered' AND substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)""")
 
@@ -26,11 +27,11 @@ def overview(scope: dict) -> str:
 def breakdown(axis: str, old: str, new: str) -> str:
     # 各分解维度独立覆盖全站，按两期并集分组，允许只在某一期有销售的组。
     source = "orders o JOIN order_totals t USING(order_id) JOIN customers c USING(customer_id)"
-    amount = "t.goods_cents"
+    amount = f"t.{GOODS.total}"
     prefix = ""
     if axis == "categories":
         source = "orders o JOIN order_items i USING(order_id) LEFT JOIN products p USING(product_id)"
-        label, amount = "COALESCE(p.product_category_name,'未知品类')", "i.price_cents"
+        label, amount = "COALESCE(p.product_category_name,'未知品类')", f"i.{GOODS.detail}"
     elif axis == "buyers":
         prefix = """first_buy AS (SELECT c.customer_unique_id, MIN(substr(o.order_purchase_timestamp,1,7)) AS first_month
                     FROM orders o JOIN customers c USING(customer_id) WHERE o.order_status='delivered'
@@ -78,7 +79,7 @@ def category_detail(name: str, old: str, new: str) -> str:
     # 标签来自已核对的分组结果，按文本字面量转义。某期没有销售时件数和金额均计零。
     literal = name.replace("'", "''")
     return f"""WITH lines AS (
-        SELECT substr(order_purchase_timestamp,1,7) AS month, price_cents
+        SELECT substr(order_purchase_timestamp,1,7) AS month, {GOODS.detail} AS price_cents
         FROM orders JOIN order_items USING(order_id) LEFT JOIN products USING(product_id)
         WHERE order_status='delivered' AND substr(order_purchase_timestamp,1,7) IN ('{old}','{new}')
         AND COALESCE(product_category_name,'未知品类')='{literal}')
