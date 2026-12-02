@@ -32,6 +32,14 @@ def money(cents: int) -> str:
     return re.escape(f"{Fraction(cents, 100):.2f}")
 
 
+def amount(cents: int) -> str:
+    return (r"\+" if cents > 0 else "") + money(cents)
+
+
+def points(ratio: Fraction) -> str:
+    return (r"\+" if ratio >= 0 else "-") + percent(abs(ratio)) + "个?百分点"
+
+
 def change_words(delta: Fraction | int) -> str:
     if delta == 0:
         return "持平"
@@ -89,6 +97,36 @@ def check_sales(lines, old, new):
     if (len(lines) <= pos + 1 or not re.fullmatch(totals, lines[pos])
             or not re.fullmatch(rf"客单价{averages[0]}{ARROW}{averages[1]}。", lines[pos + 1])):
         return "报告商品额、订单数或客单价不符"
+    # 用未舍入的基期单价和订单数差额核对贡献，不从报告中的两位小数倒推。
+    volume = round(Fraction(old[3], old[1]) * (new[1] - old[1]))
+    impact = (rf"先固定基期客单价,订单量贡献{amount(volume)},"
+              rf"客单价贡献{amount(delta - volume)},合计{amount(delta)}。")
+    if len(lines) <= pos + 2 or not re.fullmatch(impact, lines[pos + 2]):
+        return "报告订单量、客单价贡献或合计不符"
+    return ""
+
+
+def check_rate_groups(lines, pos, groups, totals):
+    """用目标期命中数减去按原组内率推算的命中数，独立估算组内贡献。"""
+    old, new = totals
+    if (any(len(row) != 5 or not isinstance(row[0], str)
+            or not all(type(x) is int for x in row[1:]) for row in groups)
+            or len({r[0] for r in groups}) != len(groups)
+            or any(not (0 <= a <= n and 0 <= b <= k) for _, n, a, k, b in groups)
+            or [sum(col) for col in zip(*(row[1:] for row in groups))] != [*old[1:3], *new[1:3]]):
+        return "分组样本与汇总证据不符"
+    delta = Fraction(new[2], new[1]) - Fraction(old[2], old[1])
+    within = sum((b - Fraction(k * a, n)) / new[1] for _, n, a, k, b in groups if n)
+    impact = rf"样本构成变化贡献{points(delta - within)},组内比率变化贡献{points(within)}。"
+    if pos >= len(lines) or not re.fullmatch(impact, lines[pos]):
+        return "报告样本构成或组内比率贡献不符"
+    # 直接用两期组内命中数占全站样本的份额之差复核各组，不复用线上分解器。
+    net = {label: Fraction(b, new[1]) - Fraction(a, old[1]) for label, _, a, _, b in groups}
+    top = sorted((key for key in net if net[key] * delta > 0), key=lambda key: -abs(net[key]))[:3]
+    for offset, key in enumerate(top, 1):
+        pattern = rf"{re.escape(normalize(key))}合计贡献{points(net[key])}。"
+        if pos + offset >= len(lines) or not re.fullmatch(pattern, lines[pos + offset]):
+            return "报告重点分组、排序或贡献值不符"
     return ""
 
 
@@ -112,7 +150,7 @@ def check_probe(lines, index, rows, totals, groups):
     return ""
 
 
-def check_sources(lines, evidence, totals):
+def check_sources(lines, evidence, totals, mode):
     cited = [index for line in lines for index in REFERENCE.findall(line)]
     if set(cited) != {str(i) for i in range(1, len(evidence) + 1)}:
         return "报告存在遗漏或越界引用"
@@ -132,9 +170,13 @@ def check_sources(lines, evidence, totals):
                 title = "重点品类" + normalize(rows[0][0])
             if lines.count(f"{title}[{i}]") != 1:
                 return f"报告分组与引用 [{i}] 不匹配"
+            if mode != "decline":
+                pos = lines.index(f"{title}[{i}]") + 1
+                if error := check_rate_groups(lines, pos, rows, totals):
+                    return f"证据 [{i}] {error}"
             groups = rows
     # 假设核验会再次引用之前的计算。其余引用必须一一对应汇总、分组或独立复查。
-    primary = ["1", "1"] if len(totals[0]) == 5 else ["1"]
+    primary = ["1", "1"] if mode == "decline" else ["1"]
     main_refs = [ref for line in lines if "—" not in line for ref in REFERENCE.findall(line)]
     if sorted(main_refs) != sorted(primary + [str(i) for i in range(2, len(evidence) + 1)]):
         return "报告含重复引用或额外断言"
@@ -143,7 +185,7 @@ def check_sources(lines, evidence, totals):
 
 def report_error(result, mode, expected, *, direction=None, days=None):
     """以独立参考行核对汇总证据，再按字段核对交付文字和下钻引用。"""
-    if not result.evidence or result.evidence[0].get("data", {}).get("rows") != expected:
+    if len(expected) != 2 or not result.evidence or result.evidence[0].get("data", {}).get("rows") != expected:
         return "两期原始统计或月份与参考值不符"
     lines = [normalize(line) for line in result.answer.splitlines() if line.strip()]
     if len(lines) < 2:
@@ -162,4 +204,4 @@ def report_error(result, mode, expected, *, direction=None, days=None):
         error = check_rate(lines, mode, old, new, direction, days)
     if error:
         return error
-    return check_sources(lines, result.evidence, expected)
+    return check_sources(lines, result.evidence, expected, mode)

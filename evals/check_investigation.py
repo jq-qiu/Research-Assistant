@@ -8,13 +8,15 @@ from pathlib import Path
 import sys
 from unittest.mock import AsyncMock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
 
 from app.models.client import ModelClient
 from app.olist.agent import PROMPT, execute_sql, olist_registry
 from app.olist.catalog import load_catalog
 from app.olist.sales import EXAMPLE
 from app.runtime.agent import Agent
+from evals.monthly_grading import report_error
 
 
 CASES = {
@@ -39,11 +41,10 @@ def check(catalog, key, result, events):
     revisions = [e.data["code"] for e in events if e.kind == "plan.revised"]
     sources = [e.data["fact_sources"] for e in events if e.kind == "verification.passed"]
     errors = []
-    if not facts or facts[0]["rows"] != [[m, n, n, amount, count] for m, n, amount, count in reference]:
-        errors.append("两期金额、单量或件数不一致")
-    if sources != [tuple((i,) for i in range(1, len(facts)+1))] or any(
-        f"[{i}]" not in result.answer for i in range(1, len(facts)+1)
-    ):
+    expected_rows = [[m, n, n, amount, count] for m, n, amount, count in reference]
+    if error := report_error(result, "decline", expected_rows):
+        errors.append(error)
+    if sources != [tuple((i,) for i in range(1, len(facts)+1))]:
         errors.append("报告与引用不一致")
     if direction is None:
         if revisions or len(facts) != 1 or "未出现销售额下降" not in result.answer:

@@ -6,7 +6,8 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
 
 from app.models.client import ModelClient
 from app.olist.agent import PROMPT, olist_registry
@@ -14,6 +15,7 @@ from app.olist.catalog import load_catalog
 from app.runtime.agent import Agent
 from app.tools.general import GENERAL_PROMPT, general_registry
 from app.tools.tabular import load_csv
+from evals.monthly_grading import report_error
 
 
 # 预期值从独立的原表查询冻结。不同于线上窗口函数，用每人最早下单时间关联全历史。
@@ -40,9 +42,12 @@ def passes(label, result, expected):
                    for i, item in enumerate(result.evidence, 1))
     if label == "跨表":
         return result.evidence[-1]["data"].get("rows") == expected and f"[{len(result.evidence)}]" in result.answer
-    if result.evidence[0]["data"].get("rows") != expected or len(result.evidence) < 2:
+    if len(result.evidence) < 2:
         return False
-    return ("按订单件数分解" if label == "差评" else "45 天复购率") in result.answer and "[2]" in result.answer
+    if label == "差评":
+        return ("按订单件数分解" in result.answer
+                and not report_error(result, "bad_review", expected, direction="down"))
+    return not report_error(result, "repurchase", expected, direction="down", days=45)
 
 
 async def run():
