@@ -12,6 +12,7 @@ from app.olist.experiments import Sample, experiment_tools
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.base import EvidenceContext, NeedsInput, ToolError
+from app.tools.registry import RepairablePlan
 from tests.test_olist import APPROVED, SAMPLE, fixture
 from tests.test_semantic import request
 
@@ -220,6 +221,22 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         scope = await plan(question, [], {}, AsyncMock(return_value=json.dumps(response)))
         task = scope["inputs"]["compare_rate"]
         self.assertEqual((task["axes"], task["stop_when"]), (["印刷类型"], "model"))
+
+    async def test_explicit_choice_binds_one_label_to_one_column(self):
+        plan = adaptive_registry(self.catalog).planner
+        question = next(c.question for c in CASES if c.key == "自主选择")
+        response = json.loads(PLAN["content"])
+        response["task"].update(axes=["印刷类型", "班次"], axis_columns=["style", "shift"])
+        scope = await plan(question, [], {}, AsyncMock(return_value=json.dumps(response)))
+        task = scope["inputs"]["compare_rate"]
+        self.assertEqual((task["axes"], task["axis_columns"]), (["印刷类型"], ["style"]))
+        other = await plan(PRINT.question + "请从班次或印刷类型中任选一个。", [], {},
+                           AsyncMock(return_value=json.dumps(response)))
+        self.assertEqual(other["inputs"]["compare_rate"]["axis_columns"], ["style"])
+        for name in ("班次或印刷类型", "用户类型"):
+            response["task"].update(axes=[name], axis_columns=["shift"])
+            with self.subTest(name=name), self.assertRaisesRegex(RepairablePlan, "ambiguous_choice"):
+                await plan(question, [], {}, AsyncMock(return_value=json.dumps(response)))
 
     async def test_month_is_not_a_group_and_largest_is_not_a_stopping_threshold(self):
         plan = adaptive_registry(self.catalog).planner
