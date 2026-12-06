@@ -95,9 +95,10 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
                          ["missing_test", "missing_probe"])
 
     async def test_false_premise_stops_without_a_probe(self):
-        result = await self.run_steps(request("compare_rate", **dict(SPEC, direction="down")), DONE, APPROVED,
+        result = await self.run_steps(request("compare_rate", **dict(SPEC, direction="down")), APPROVED,
                                       question="取消率下降吗？如果成立，剔除最大组。")
-        self.assertEqual((result.status, result.calls), ("completed", 1), result.answer)
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 1, 3), result.answer)
+        self.assertTrue(self.model.chat.call_args.kwargs["json_output"])
         self.assertIn("未出现预期的下降", result.answer)
 
     async def test_duplicate_entities_and_invalid_flags_cannot_reach_report(self):
@@ -144,15 +145,15 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_malformed_review_is_retried_once_only_with_budget(self):
         malformed = {"content": "{}"}
         summary = request("compare_rate", **dict(SPEC, direction="down"))
-        result = await self.run_steps(summary, DONE, malformed, APPROVED)
-        self.assertEqual((result.status, result.turns, result.calls), ("completed", 5, 1))
+        result = await self.run_steps(summary, malformed, APPROVED)
+        self.assertEqual((result.status, result.turns, result.calls), ("completed", 4, 1))
         self.assertEqual(sum(e.kind == "verification.retry" for e in self.events), 1)
-        for turns in (4, 5, 8):
-            result = await self.run_steps(summary, DONE, malformed, malformed, turns=turns)
-            self.assertEqual((result.reason, result.turns), ("invalid_verdict", min(turns, 5)))
+        for turns in (3, 4, 8):
+            result = await self.run_steps(summary, malformed, malformed, turns=turns)
+            self.assertEqual((result.reason, result.turns), ("invalid_verdict", min(turns, 4)))
         clarification = {"content": '{"decision":"clarify","feedback":"请明确范围"}'}
-        result = await self.run_steps(summary, DONE, clarification)
-        self.assertEqual((result.status, result.turns), ("needs_input", 4))
+        result = await self.run_steps(summary, clarification)
+        self.assertEqual((result.status, result.turns), ("needs_input", 3))
 
     def test_sample_shape_and_identity(self):
         for sql in (SPEC["sql"] + " LIMIT 3", SPEC["sql"] + "; DELETE FROM orders",

@@ -59,6 +59,9 @@ def stats(rows, index):
 
 def submit_when(scope, evidence):
     last = evidence[-1]
+    if last["name"] == "compare_rate":
+        # 变化前提不成立时，直接审查两期统计，避免模型把实际结论作为澄清问题交付。
+        return not last["data"]["confirmed"]
     if last["name"] == "probe_driver":
         # 单维度且剔除已复算完毕时，继续询问模型是否结束会挤占审查与纠错预算。
         test = evidence[last["arguments"]["test_id"]-1]
