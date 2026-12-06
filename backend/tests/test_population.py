@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
 from app.olist.experiments import Sample, experiment_tools
@@ -62,15 +62,32 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(verify({"question": PRINT.question}, result.evidence, set()).answer)
 
     async def test_monthly_key_is_independent_of_table_and_column_names(self):
-        cat = build(self.folder, "example", """CREATE TABLE changes(ref TEXT PRIMARY KEY, posted_month TEXT);
-            INSERT INTO changes VALUES ('a','2024-11'), ('b','2024-12');""")
-        sql = "SELECT posted_month AS period, ref AS entity, 0 AS hit, '全部' AS a FROM changes"
+        cat = build(self.folder, "example", """CREATE TABLE changes(ref TEXT PRIMARY KEY, posted_month TEXT, team TEXT);
+            INSERT INTO changes VALUES ('a','2024-11','甲'), ('b','2024-12','乙');""")
+        sql = "SELECT posted_month AS period, ref AS entity, 0 AS hit, team AS a FROM changes"
         result = await self.compare(sql, cat)
         self.assertEqual([r[-2:] for r in result.data["rows"]], [[1, 1], [1, 1]])
         ambiguous = build(self.folder, "ambiguous", """CREATE TABLE x(id TEXT PRIMARY KEY, month TEXT);
             CREATE TABLE y(id TEXT PRIMARY KEY, month TEXT);""")
         with self.assertRaises(NeedsInput):
             await self.compare(sql, ambiguous)
+
+    async def test_placeholder_group_is_denied_before_sql_and_model_can_clarify(self):
+        with patch("app.olist.experiments.execute_sql") as run:
+            for value in ("1", "'未知'", "NULL", "COALESCE(NULL,'未提供')"):
+                with self.assertRaisesRegex(ToolError, "真实字段"):
+                    await self.compare(SAMPLES.replace("j.style AS a", f"{value} AS a"))
+            model = AsyncMock()
+            model.chat.side_effect = [
+                request("compare_rate", sql=SAMPLES.replace("j.style AS a", "1 AS a"), **dict(JOB, axes=["客户级别"])),
+                request("clarify_analysis", question="缺少客户级别字段，请补充对应列。"),
+            ]
+            agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+            result = await agent.run("按客户级别分析返工率是否下降")
+            self.assertEqual(result.status, "needs_input")
+            self.assertFalse(result.evidence)
+            self.assertIn("客户级别", result.answer)
+            run.assert_not_called()
 
     async def test_orders_use_business_scope_instead_of_all_rows(self):
         orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"

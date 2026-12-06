@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import Field
 from sqlglot import exp, parse_one
 from sqlglot.errors import SqlglotError
+from sqlglot.optimizer.scope import find_all_in_scope
 
 from app.planner.drivers import leading_group
 from app.tools.base import Arguments, EvidenceContext, MissingEvidence, NeedsInput, Output, Tool, ToolError
@@ -90,8 +91,11 @@ def sample_sql(spec: Sample, catalog: Catalog) -> str:
                       else f"实际 {len(actual)} 列，要求 {len(expected)} 列")
             raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
                             f"{', '.join(expected)}。保留两期筛选，修正别名或维度数量后重试。")
-        for item in tree.selects[3:]:
+        for label, item in zip(spec.axes, tree.selects[3:], strict=True):
             column = item.unalias()
+            if not any(find_all_in_scope(item, exp.Column)):
+                raise ToolError(f"分组“{label}”必须来自真实字段，不能使用常量占位。"
+                                "若表结构缺少指定的分组字段，请直接澄清缺失字段。")
             if isinstance(column, exp.Column) and re.fullmatch(r"(?:.*_)?id|entity", column.name, re.I):
                 raise ToolError("请选用业务分组，不能直接把身份标识作为维度。")
         # 只检查单一查询的结构。保留 SQLite 原始函数名及日期语义，结尾换行隔开行注释。
