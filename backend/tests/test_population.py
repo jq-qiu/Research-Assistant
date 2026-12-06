@@ -50,16 +50,31 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
             request("compare_rate", sql=ONLY_HITS, **JOB),
             request("compare_rate", sql=SAMPLES, **JOB),
             request("test_factor", sample_id=1, axis="a", hypothesis="within"),
-            request("probe_driver", test_id=2), {"content": "完成"}, APPROVED,
+            request("probe_driver", test_id=2), APPROVED,
         ]
         agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
         result = await agent.run(PRINT.question)
         self.assertEqual((result.status, result.calls, len(result.evidence)), ("completed", 4, 3), result.answer)
+        self.assertEqual(result.turns, 5)
+        self.assertTrue(model.chat.call_args.kwargs["json_output"])
         rows = result.evidence[0]["data"]["rows"]
         self.assertEqual([r[1:] for r in rows], [[29, 12, "无", 29, 29, 29, 29], [29, 5, "无", 29, 29, 29, 29]])
         self.assertIn("变化 -24.138 个百分点", result.answer)
         rows[0][-1] -= 1
         self.assertFalse(verify({"question": PRINT.question}, result.evidence, set()).answer)
+
+    async def test_single_axis_probe_still_requires_approval(self):
+        model = AsyncMock()
+        model.chat.side_effect = [
+            request("compare_rate", sql=SAMPLES, **JOB),
+            request("test_factor", sample_id=1, axis="a", hypothesis="within"),
+            request("probe_driver", test_id=2),
+            {"content": '{"decision":"clarify","feedback":"请明确返工范围"}'},
+        ]
+        agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+        result = await agent.run(PRINT.question)
+        self.assertEqual((result.status, result.turns, result.calls), ("needs_input", 4, 3))
+        self.assertEqual(result.answer, "请明确返工范围")
 
     async def test_monthly_key_is_independent_of_table_and_column_names(self):
         cat = build(self.folder, "example", """CREATE TABLE changes(ref TEXT PRIMARY KEY, posted_month TEXT, team TEXT);
