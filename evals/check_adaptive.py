@@ -6,51 +6,18 @@ from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from adaptive_cases import CASES, CELLS, ddl, expected
+from adaptive_cases import CASES, CELLS, ddl
+from adaptive_grading import FIELDS, grade
 from check_unseen_db import build
 
 from app.models.client import ModelClient
 from app.olist.snapshot import snapshot_prompt, snapshot_registry
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
-
-
-FIELDS = ("期次", "样本数", "命中数", "剔除组")
-
-
-def grade(case, result):
-    if case.missing:
-        return "" if (result.status == "needs_input" and case.missing in result.answer
-                      and not result.evidence) else "未在查询前澄清缺失字段"
-    if result.status != "completed":
-        return f"{result.status}/{result.reason}"
-    # 不限制查询次数和中间路线，只比较交付的行与其实际引用的原始结果。
-    actual = []
-    cited = {int(i) for i in re.findall(r"\[(\d+)\]", result.answer)}
-    if not cited or min(cited) < 1 or max(cited) > len(result.evidence):
-        return "缺失或越界引用"
-    for i in cited:
-        fact = result.evidence[i-1]["data"]
-        columns = fact.get("columns", [])
-        if not set(FIELDS).issubset(columns):
-            continue
-        for row in fact["rows"]:
-            actual.append(tuple(row[columns.index(k)] for k in FIELDS))
-    if not any(sorted(actual, key=str) == sorted(ref, key=str) for ref in expected(case)):
-        return "交付证据的期次、样本数、命中数或剔除组不符"
-    lines = [line for line in result.answer.splitlines() if "期次" in line and "样本数" in line]
-    if len(lines) != len(actual):
-        return "交付统计行数不符"
-    for row in actual:
-        if not any(all(re.search(re.escape(k) + r"\s*[：:]?\s*" + re.escape(str(v)) + r"(?=\s|[，。·,]|$)", line)
-                       for k, v in zip(FIELDS, row, strict=True)) for line in lines):
-            return "交付数字无法在报告中逐行核对"
-    return ""
 
 
 async def run(args):

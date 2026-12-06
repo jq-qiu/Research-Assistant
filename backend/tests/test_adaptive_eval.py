@@ -16,7 +16,7 @@ from tests.test_semantic import request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
 from adaptive_cases import CASES, ddl, expected
-from check_adaptive import FIELDS, grade
+from adaptive_grading import FIELDS, grade
 from check_branching import QUESTION, database, grade as grade_branch
 from check_unseen_db import build
 from compare_adaptive import compare
@@ -49,6 +49,40 @@ class BranchReplayTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdaptiveEvalTests(unittest.TestCase):
+    def test_wrong_claims_and_references_fail_even_with_correct_totals(self):
+        case = next(c for c in CASES if c.key == "指定分组")
+        rows = expected(case)[0]
+        groups = [["东仓", 8, 2, 9, 1], ["北仓", 11, 2, 12, 8], ["南仓", 11, 2, 15, 2]]
+        evidence = [
+            dict(name="compare_rate", arguments=dict(direction="up", metric="超时率", axes=["仓库"]),
+                 data=dict(columns=FIELDS, rows=rows[:2])),
+            dict(name="test_factor", arguments=dict(sample_id=1, axis="a", hypothesis="within"),
+                 data=dict(rows=groups)),
+            dict(name="probe_driver", arguments=dict(test_id=2), data=dict(columns=FIELDS, rows=rows[2:])),
+        ]
+        answer = """超时率变化 +10.556 个百分点。[1]
+期次 2025-03 · 样本数 30 · 命中数 6 · 剔除组 无 · 比率 20% [1]
+期次 2025-04 · 样本数 36 · 命中数 11 · 剔除组 无 · 比率 30.556% [1]
+按仓库检验组内比率变化，结果为与总变化同向。[2]
+样本构成贡献 -0.114 个百分点，组内变化贡献 +10.669 个百分点。
+同向贡献最大的组为 北仓，贡献 +15.556 个百分点。
+剔除 北仓 后趋势反转。[3]
+期次 2025-03 · 样本数 19 · 命中数 4 · 剔除组 北仓 · 比率 21.053% [3]
+期次 2025-04 · 样本数 24 · 命中数 3 · 剔除组 北仓 · 比率 12.500% [3]
+贡献按先改变样本构成、再改变组内比率计算。各维度不能相加，差异不能证明因果。"""
+        result = SimpleNamespace(status="completed", answer=answer, evidence=evidence)
+        self.assertEqual(grade(case, result), "")
+        for old, new in [("30.556%", "99.999%"), ("趋势反转", "趋势仍成立"), ("+10.669", "-97.654"),
+                         ("+10.556", "-10.556"), ("-0.114", "-0.111"), ("+15.556", "+5.556"),
+                         ("反转。[3]", "反转。[1]"), ("组为 北仓", "组为 东仓"), ("[2]", "[3]")]:
+            with self.subTest(old=old):
+                result.answer = answer.replace(old, new)
+                self.assertTrue(grade(case, result))
+        result.answer = answer.replace("30.556%", "30.56%")
+        self.assertFalse(grade(case, result))
+        groups[0][-1] += 1
+        self.assertTrue(grade(case, result))
+
     def test_score_needs_both_cited_facts_and_delivered_values(self):
         for case in CASES:
             for rows in expected(case):
@@ -79,13 +113,22 @@ class AdaptiveEvalTests(unittest.TestCase):
             base, other = (Path(folder) / s for s in ("base", "other"))
             records = [dict(arm="baseline", model="model", budget={"max_calls": 12}, trial=n, case=c.key,
                             question=c.question, dataset=hashlib.sha256(ddl(c.db).encode()).hexdigest(),
-                            passed=n == 1, error="" if n == 1 else "停止", rejected=[], clarification=bool(c.missing),
+                            passed=True, error="", rejected=[], clarification=bool(c.missing),
+                            status="stopped", reason="turn_limit", answer="",
                             wrong_release=False, seconds=n, tokens=n*100, calls=n, evidence=[])
                        for n in (1, 2) for c in CASES]
 
             def write(path, rows):
                 path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
 
+            for record, case in zip(records[:len(CASES)], CASES, strict=True):
+                if case.missing:
+                    record.update(status="needs_input", answer=case.missing)
+                else:
+                    rows = expected(case)[0]
+                    lines = [" · ".join(f"{k} {v}" for k, v in zip(FIELDS, row, strict=True)) for row in rows]
+                    record.update(status="completed", answer="[1]\n" + "\n".join(lines),
+                                  evidence=[{"data": {"columns": FIELDS, "rows": rows}}])
             write(base, records)
             paired = [dict(r, arm="adaptive") for r in records]
             write(other, paired)

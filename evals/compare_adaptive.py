@@ -6,8 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 from statistics import mean
+from types import SimpleNamespace
 
 from adaptive_cases import CASES, ddl
+from adaptive_grading import grade
 
 
 def read(path, arm):
@@ -22,7 +24,10 @@ def read(path, arm):
         if (record["question"] != case.question or record["clarification"] != bool(case.missing)
                 or record["dataset"] != hashlib.sha256(ddl(case.db).encode()).hexdigest()):
             raise ValueError(f"题面或数据版本不符 {key}")
-        records[key] = record
+        # 旧记录也用当前的独立评分器复核，不采信文件中缓存的通过标记。
+        error = grade(case, SimpleNamespace(**record))
+        records[key] = dict(record, error=error, passed=not error,
+                            wrong_release=bool(error and record["status"] == "completed"))
     return records
 
 
