@@ -47,6 +47,30 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ToolError, "未知的分母"):
             await self.compare(SAMPLES, population="redo")
 
+    async def test_numeric_boundary_matches_user_text_and_not_sql_comments(self):
+        cat = build(self.folder, "parcels", ddl("locker"))
+        compare = experiment_tools(cat)[0]
+
+        async def check(expression, question="超时包裹占比上升了吗？每件停留严格超过48小时才命中。"):
+            sql = ("SELECT deposited_month AS period, p.parcel_id AS entity, "
+                   f"{expression} AS hit, depot AS a FROM parcel p JOIN dwell d USING(parcel_id) /* hours>48 */")
+            task = Sample(metric="超时包裹占比", direction="up", periods=["2025-03", "2025-04"],
+                          axes=["仓库"], sql=sql)
+            return await compare.handler(task, EvidenceContext(question, ()))
+
+        with patch("app.olist.experiments.execute_sql") as run:
+            for expression in ("d.hours >= 48", "d.hours > 47", "d.hours < 48", "49 > 48",
+                               "CASE WHEN d.hours > 48 THEN 0 ELSE 1 END",
+                               "CASE WHEN d.hours > 48 OR d.hours = 48 THEN 1 ELSE 0 END"):
+                with self.subTest(expression=expression), self.assertRaisesRegex(ToolError, "> 48"):
+                    await check(expression)
+            run.assert_not_called()
+        for expression in ("d.hours>48", "CASE WHEN 48.0 < d.hours THEN 1 ELSE 0 END"):
+            output = await check(expression)
+            self.assertEqual([r[2] for r in output.data["rows"]], [6, 11])
+        output = await check("d.hours >= 48", "至少48小时才命中")
+        self.assertEqual([r[2] for r in output.data["rows"]], [30, 36])
+
     async def test_incomplete_join_never_becomes_evidence_and_can_be_corrected(self):
         model = AsyncMock()
         model.chat.side_effect = [
