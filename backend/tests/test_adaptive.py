@@ -1,6 +1,7 @@
 """用合成订单检验自主选维度、补证、停止条件和口径隔离。"""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -154,6 +155,38 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         clarification = {"content": '{"decision":"clarify","feedback":"请明确范围"}'}
         result = await self.run_steps(summary, clarification)
         self.assertEqual((result.status, result.turns), ("needs_input", 3))
+
+    async def test_unsubstantiated_rejection_only_rechecks_existing_evidence(self):
+        summary = request("compare_rate", **dict(SPEC, direction="down"))
+        for invalid, code in [
+            ({"decision": "retry", "feedback": "再查一下"}, "missing_target"),
+            ({"decision": "retry", "field": "hit", "feedback": "检查状态", "evidence_id": 99}, "missing_target"),
+            ({"decision": "retry", "field": "hit", "evidence_id": 1}, "missing_reason"),
+            ({"decision": "approve", "field": "axis"}, "contradictory_verdict"),
+        ]:
+            with self.subTest(invalid=invalid):
+                result = await self.run_steps(summary, {"content": json.dumps(invalid)}, APPROVED)
+                self.assertEqual((result.status, result.calls, result.turns), ("completed", 1, 4))
+                retries = [e.data["code"] for e in self.events if e.kind == "verification.retry"]
+                self.assertEqual(retries[-1], code)
+                first, second = self.model.chat.call_args_list[-2:]
+                self.assertEqual(first.args[0][1], second.args[0][1])
+                self.assertNotEqual(first.args[0][0], second.args[0][0])
+
+    async def test_specific_rejection_needs_a_new_query_and_new_approval(self):
+        summary = request("compare_rate", **dict(SPEC, direction="down"))
+        reject = {"content": json.dumps({"decision": "retry", "field": "hit", "evidence_id": 1,
+                                         "feedback": "请核对取消状态取值"})}
+        corrected = request("compare_rate", **dict(SPEC, direction="down", sql=SPEC["sql"].replace(
+            "order_status='canceled'", "CASE WHEN order_status='canceled' THEN 1 ELSE 0 END")))
+        result = await self.run_steps(summary, reject, corrected, APPROVED)
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 5))
+        self.assertIn("[2]", result.answer)
+        self.assertNotIn("[1]", result.answer)
+        self.assertIn("证据 [1] 的 hit", self.model.chat.call_args_list[-2].args[0][-1]["content"])
+        self.assertFalse(any(e.kind == "verification.retry" for e in self.events))
+        repeated = await self.run_steps(summary, reject, summary)
+        self.assertEqual((repeated.status, repeated.reason), ("stopped", "repeated_batch"))
 
     def test_sample_shape_and_identity(self):
         for sql in (SPEC["sql"] + " LIMIT 3", SPEC["sql"] + "; DELETE FROM orders",

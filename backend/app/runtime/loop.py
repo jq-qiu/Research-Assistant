@@ -317,16 +317,18 @@ class RunGraph:
             if state.turns >= self.budget.max_turns:
                 return self.finish("stopped", "turn_limit", "轮次不足，未完成模型审查。")
             candidate = review
+            review_scope = p.scope
             for attempt in range(2):
                 try:
-                    review = await self.registry.reviewer(p.question, p.history, p.scope, candidate,
+                    review = await self.registry.reviewer(p.question, p.history, review_scope, candidate,
                                                           lambda m: self.structured("verifier", m))
                     break
                 except InvalidVerdict as exc:
                     if isinstance(exc, MalformedVerdict) and not attempt and state.turns < self.budget.max_turns:
-                        state.emit("verification.retry", code="malformed_verdict")
+                        state.emit("verification.retry", code=exc.code)
+                        review_scope = {**p.scope, "review_error": exc.code}
                         continue
-                    state.emit("verification.failed", code="invalid_verdict")
+                    state.emit("verification.failed", code=exc.code if isinstance(exc, MalformedVerdict) else "invalid_verdict")
                     return self.finish("failed", "invalid_verdict", "审查结果或证据编号无效，未交付报告。")
             if review.feedback:
                 p.rejected = candidate.answer

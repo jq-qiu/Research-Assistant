@@ -49,6 +49,7 @@ async def run(args):
                                   seconds=elapsed, tokens=result.usage.total_tokens, answer=result.answer,
                                   tools=[e.data["name"] for e in events if e.kind == "tool.started"],
                                   diagnostics=[e.data["summary"] for e in events if e.kind == "tool.failed"],
+                                  review_retries=[e.data["code"] for e in events if e.kind == "verification.retry"],
                                   rejected=[e.data["code"] for e in events if e.kind == "verification.failed"],
                                   evidence=[{"name": e["name"], "arguments": e["arguments"], "data": e["data"]}
                                             for e in result.evidence])

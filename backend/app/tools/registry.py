@@ -13,6 +13,10 @@ class InvalidVerdict(Exception):
 class MalformedVerdict(InvalidVerdict):
     """审查响应格式无法解析。仅在明确区分格式错误的审查器中允许一次重取。"""
 
+    def __init__(self, code: str = "malformed_verdict"):
+        super().__init__(code)
+        self.code = code
+
 
 class InvalidPlan(Exception):
     """任务规划的结构无效，禁止继续执行。"""
