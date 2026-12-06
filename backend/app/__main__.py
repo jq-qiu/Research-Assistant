@@ -111,7 +111,7 @@ async def main() -> int:
     parser.add_argument("--trace", type=Path, help="新建仅含运行指标的 JSONL 文件")
     parser.add_argument("--evidence-out", type=Path, help="通用或多表分析成功后保存证据，多表包含 SQL")
     parser.add_argument("--verification", choices=("hybrid", "rules"), default="hybrid",
-                        help="默认先核对工具数据，再独立调用模型审查报告。rules 仅做规则核验")
+                        help="默认独立调用模型审查报告，自主调查还会预检字段。rules 仅做规则核验")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
     parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
     parser.add_argument("--max-tokens", type=int, default=Budget.max_tokens, help="每轮模型输出上限")

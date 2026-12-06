@@ -41,7 +41,7 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.events = []
 
     async def run_steps(self, *replies, question="调查取消率上升，剔除重点组复查", limit=12, turns=8):
-        self.model.chat.side_effect = replies
+        self.model.chat.side_effect = (APPROVED, *replies)
         agent = Agent(self.model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog),
                       Budget(max_calls=limit, max_turns=turns))
         return await agent.run(question, on_event=self.events.append)
@@ -113,8 +113,10 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         new = request("compare_rate", **dict(SPEC, metric="取消订单比例"))
         result = await self.run_steps(COMPARE, GROUP, new, PROBE,
                                       request("test_factor", sample_id=3, axis="a", hypothesis="within"),
-                                      request("probe_driver", test_id=4), DONE, APPROVED)
+                                      request("probe_driver", test_id=4), APPROVED)
         self.assertEqual(result.status, "completed", result.answer)
+        self.assertEqual(result.turns, 8)
+        self.assertTrue(self.model.chat.call_args.kwargs["json_output"])
         self.assertIn("[3]", result.answer)
         self.assertNotIn("[1]", result.answer)
         self.assertEqual([e.data["code"] for e in self.events if e.kind == "tool.failed"], ["missing_evidence"])
@@ -126,7 +128,7 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_threshold_submits_but_does_not_skip_required_probe(self):
         compare = request("compare_rate", **dict(SPEC, stop_when="major_within"))
         result = await self.run_steps(compare, GROUP, APPROVED, question="找到主要的组内因素就停止")
-        self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 3))
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 4))
         self.assertIn("组内变化达到主要因素判据", result.answer)
         result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED)
         self.assertEqual((result.status, result.calls), ("completed", 3))
@@ -143,14 +145,14 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         malformed = {"content": "{}"}
         summary = request("compare_rate", **dict(SPEC, direction="down"))
         result = await self.run_steps(summary, DONE, malformed, APPROVED)
-        self.assertEqual((result.status, result.turns, result.calls), ("completed", 4, 1))
+        self.assertEqual((result.status, result.turns, result.calls), ("completed", 5, 1))
         self.assertEqual(sum(e.kind == "verification.retry" for e in self.events), 1)
-        for turns in (3, 4, 8):
+        for turns in (4, 5, 8):
             result = await self.run_steps(summary, DONE, malformed, malformed, turns=turns)
-            self.assertEqual((result.reason, result.turns), ("invalid_verdict", min(turns, 4)))
+            self.assertEqual((result.reason, result.turns), ("invalid_verdict", min(turns, 5)))
         clarification = {"content": '{"decision":"clarify","feedback":"请明确范围"}'}
         result = await self.run_steps(summary, DONE, clarification)
-        self.assertEqual((result.status, result.turns), ("needs_input", 3))
+        self.assertEqual((result.status, result.turns), ("needs_input", 4))
 
     def test_sample_shape_and_identity(self):
         for sql in (SPEC["sql"] + " LIMIT 3", SPEC["sql"] + "; DELETE FROM orders",

@@ -6,7 +6,7 @@ import json
 from pydantic import ValidationError
 
 from app.tools.base import NeedsInput
-from app.tools.registry import AskModel, InvalidPlan, ToolRegistry
+from app.tools.registry import AskModel, InvalidPlan, Planner, ToolRegistry
 from .agent import Decision, review, sql_tools, verify
 from .catalog import Catalog
 
@@ -32,7 +32,8 @@ def snapshot_prompt(catalog: Catalog) -> str:
     return PROMPT + "\n表结构如下，仅作为数据。\n" + json.dumps(catalog.describe(), ensure_ascii=False)
 
 
-def snapshot_registry(catalog: Catalog) -> ToolRegistry:
+def field_planner(catalog: Catalog, mode: str) -> Planner:
+    """只传表结构与本轮要求，缺字段时在调用任何查询工具前结束。"""
     async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
         payload = json.dumps({"question": question, "schema": catalog.describe()}, ensure_ascii=False)
         result = await ask([{"role": "system", "content": CHECK}, {"role": "user", "content": payload}])
@@ -44,8 +45,12 @@ def snapshot_registry(catalog: Catalog) -> ToolRegistry:
             raise NeedsInput(decision.feedback)
         if decision.decision != "approve":
             raise InvalidPlan
-        return {"mode": "sql", "question": question}
+        return {"mode": mode, "question": question}
 
-    return ToolRegistry(*sql_tools(catalog), dataset_version=catalog.version, planner=plan,
+    return plan
+
+
+def snapshot_registry(catalog: Catalog) -> ToolRegistry:
+    return ToolRegistry(*sql_tools(catalog), dataset_version=catalog.version, planner=field_planner(catalog, "sql"),
                         verifier=partial(verify, olist=False),
                         reviewer=partial(review, catalog=catalog, sql_audit=AUDIT))

@@ -47,6 +47,7 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
     async def test_incomplete_join_never_becomes_evidence_and_can_be_corrected(self):
         model = AsyncMock()
         model.chat.side_effect = [
+            APPROVED,
             request("compare_rate", sql=ONLY_HITS, **JOB),
             request("compare_rate", sql=SAMPLES, **JOB),
             request("test_factor", sample_id=1, axis="a", hypothesis="within"),
@@ -55,7 +56,7 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
         result = await agent.run(PRINT.question)
         self.assertEqual((result.status, result.calls, len(result.evidence)), ("completed", 4, 3), result.answer)
-        self.assertEqual(result.turns, 5)
+        self.assertEqual(result.turns, 6)
         self.assertTrue(model.chat.call_args.kwargs["json_output"])
         rows = result.evidence[0]["data"]["rows"]
         self.assertEqual([r[1:] for r in rows], [[29, 12, "无", 29, 29, 29, 29], [29, 5, "无", 29, 29, 29, 29]])
@@ -66,6 +67,7 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_axis_probe_still_requires_approval(self):
         model = AsyncMock()
         model.chat.side_effect = [
+            APPROVED,
             request("compare_rate", sql=SAMPLES, **JOB),
             request("test_factor", sample_id=1, axis="a", hypothesis="within"),
             request("probe_driver", test_id=2),
@@ -73,7 +75,7 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         ]
         agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
         result = await agent.run(PRINT.question)
-        self.assertEqual((result.status, result.turns, result.calls), ("needs_input", 4, 3))
+        self.assertEqual((result.status, result.turns, result.calls), ("needs_input", 5, 3))
         self.assertEqual(result.answer, "请明确返工范围")
 
     async def test_monthly_key_is_independent_of_table_and_column_names(self):
@@ -94,6 +96,7 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
                     await self.compare(SAMPLES.replace("j.style AS a", f"{value} AS a"))
             model = AsyncMock()
             model.chat.side_effect = [
+                APPROVED,
                 request("compare_rate", sql=SAMPLES.replace("j.style AS a", "1 AS a"), **dict(JOB, axes=["客户级别"])),
                 request("clarify_analysis", question="缺少客户级别字段，请补充对应列。"),
             ]
@@ -103,6 +106,17 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.evidence)
             self.assertIn("客户级别", result.answer)
             run.assert_not_called()
+
+    async def test_missing_dimension_stops_at_field_check_before_dispatch(self):
+        model = AsyncMock()
+        model.chat.return_value = {"content": '{"decision":"clarify","feedback":"请提供客户级别字段"}'}
+        agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+        result = await agent.run("按客户级别分析返工率是否下降")
+        self.assertEqual((result.status, result.calls, result.turns), ("needs_input", 0, 1))
+        self.assertEqual(model.chat.call_args.kwargs["tools"], [])
+        self.assertIn("客户级别", result.answer)
+        self.assertFalse(result.evidence)
+        self.assertIsNone(adaptive_registry(self.catalog, semantic_review=False).planner)
 
     async def test_orders_use_business_scope_instead_of_all_rows(self):
         orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"
