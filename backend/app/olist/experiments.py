@@ -78,9 +78,18 @@ def sample_sql(spec: Sample, catalog: Catalog) -> str:
         raise ToolError("每个分组维度只能列一次。")
     try:
         tree = parse_one(spec.sql, read="sqlite")
-        if (not isinstance(tree, exp.Select) or tree.args.get("limit") or
-                [item.alias_or_name.lower() for item in tree.selects] != ["period", "entity", "hit", *"ab"[:len(spec.axes)]]):
-            raise ToolError("禁止截取样本。SELECT 必须依次输出 period、entity、hit、a，可选 b。")
+        if not isinstance(tree, exp.Select):
+            raise ToolError("样本必须是一条 SELECT。可以使用 WITH，最终查询不能使用集合运算。")
+        if tree.args.get("limit") or tree.args.get("offset"):
+            raise ToolError("请移除 LIMIT 和 OFFSET，保留 WHERE 中的两期范围与题目要求的样本条件后重试。")
+        expected = ["period", "entity", "hit", *"ab"[:len(spec.axes)]]
+        actual = [item.alias_or_name.lower() for item in tree.selects]
+        if actual != expected:
+            mismatch = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), None)
+            detail = (f"第 {mismatch+1} 列别名应为 {expected[mismatch]}" if mismatch is not None
+                      else f"实际 {len(actual)} 列，要求 {len(expected)} 列")
+            raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
+                            f"{', '.join(expected)}。保留两期筛选，修正别名或维度数量后重试。")
         for item in tree.selects[3:]:
             column = item.unalias()
             if isinstance(column, exp.Column) and re.fullmatch(r"(?:.*_)?id|entity", column.name, re.I):

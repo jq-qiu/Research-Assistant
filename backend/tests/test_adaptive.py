@@ -158,3 +158,12 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
                     SPEC["sql"].replace(" AS hit", " AS mistake")):
             with self.assertRaises(ToolError):
                 sample_sql(Sample(**dict(SPEC, sql=sql)), self.catalog)
+
+    def test_shape_error_distinguishes_alias_count_and_limit_from_month_filters(self):
+        sql = SPEC["sql"] + " WHERE substr(order_purchase_timestamp,1,7) IN ('2018-01','2018-02')"
+        self.assertIn("WHERE", sample_sql(Sample(**dict(SPEC, sql=sql)), self.catalog))
+        for invalid, hint in [(dict(sql=sql.replace(" AS entity", " AS id")), "第 2 列别名应为 entity"),
+                              (dict(sql=sql, axes=["州"]), "实际 5 列，要求 4 列"),
+                              (dict(sql=sql + " LIMIT 5"), "移除 LIMIT")]:
+            with self.assertRaisesRegex(ToolError, hint):
+                sample_sql(Sample(**(SPEC | invalid)), self.catalog)
