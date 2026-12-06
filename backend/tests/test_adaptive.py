@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
-from app.olist.experiments import Sample, sample_sql
+from app.olist.experiments import Sample, requires_probe, sample_sql
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.base import ToolError
@@ -61,7 +61,32 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         for index, col in ((0, 4), (1, 1), (3, 2)):
             broken = deepcopy(facts)
             broken[index]["data"]["rows"][0][col] += 1
-            self.assertFalse(verify({"question": "复查"}, broken, set()).answer)
+            self.assertFalse(verify({"question": "调查取消率上升，剔除重点组复查"}, broken, set()).answer)
+
+    def test_probe_intent_distinguishes_filter_negation_and_recheck(self):
+        for question in ("不用剔除任何州", "不需要去掉重点组", "请勿剔除贡献最大的组", "不剔除最大组",
+                         "排除取消订单后分析已签收订单", "排除取消订单后查贡献最大的州", "剔除空值再找重点组"):
+            self.assertFalse(requires_probe(question, question), question)
+        for question in ("不考虑贡献最大的州，重新算一次", "请剔除贡献最大的州", "剔除同向净贡献最大的组",
+                         "找到后去掉该组", "排除取消订单后，剔除重点组再算一次"):
+            self.assertTrue(requires_probe(question), question)
+        self.assertTrue(requires_probe("看看重点组以外的趋势", "重点组以外的趋势"))
+        with self.assertRaises(ToolError):
+            requires_probe("按州拆分", "去掉重点组")
+
+    async def test_no_probe_on_negation_even_if_model_attempts_it(self):
+        result = await self.run_steps(COMPARE, GROUP, PROBE, DONE, APPROVED,
+                                      question="调查取消率上升，不需要去掉重点组")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertFalse(result.evidence[0]["data"]["probe_required"])
+        self.assertEqual([e["name"] for e in result.evidence], ["compare_rate", "test_factor"])
+        self.assertNotIn("剔除 O'B", result.answer)
+
+    async def test_recheck_can_be_requested_without_exclusion_verb(self):
+        compare = request("compare_rate", **dict(SPEC, stop_when="major_within", probe_request="重点组以外的趋势"))
+        result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED, question="请复核重点组以外的趋势")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("剔除 O'B 后趋势反转", result.answer)
 
     async def test_premature_delivery_must_collect_real_evidence(self):
         result = await self.run_steps(COMPARE, DONE, GROUP, DONE, PROBE, DONE, APPROVED)

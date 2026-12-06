@@ -1,7 +1,6 @@
 """实验性两期比率调查。模型决定下一步，程序按本轮证据重建报告。"""
 
 import json
-import re
 
 from pydantic import ValidationError
 
@@ -10,7 +9,7 @@ from app.tools.registry import InvalidVerdict, MalformedVerdict, Review, ToolReg
 
 from .agent import Clarification, Decision, METRICS
 from .catalog import Catalog, TABLES
-from .experiments import consistent, experiment_tools, reconcile, sufficient, totals, validate_sample
+from .experiments import consistent, experiment_tools, reconcile, requires_probe, sufficient, totals, validate_sample
 from .rates import matches, points, rate
 
 
@@ -21,11 +20,13 @@ PROMPT = """你负责调查一个两期比率变化。只使用给出的只读�
 entity（期内唯一键）、hit（命中为 1，否则 0）、a（分组列）、可选 b（第二种分组列）。
 按题意限定两期。每个统计对象每期一行，正确处理一对多和未命中记录，不按期次或分组汇总。
 axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。没有指定分组时选择有业务意义的低基数维度。
+用户要求去掉贡献最大的组再复算时，probe_request 摘录原句。排除取消订单等初始筛选写入 SQL，
+不属于剔除复查。否定、仅筛选或未提及复查时留空。返回的 probe_required 表示实际是否要求复查。
 用户要求发现主要解释就停止时，用 stop_when 声明判据。构成选 major_mix，组内变化选 major_within，
 任一选 major_either。可选维度应提前放在样本查询里。其他情况选 model。
 3. 看返回的 confirmed。若为 false，立即结束。否则先选一个最有解释力的假设，调用 test_factor。
 根据 mix、within、leading 判断是否要换另一个维度验证。遵守用户明确的分组要求，不要把重叠的贡献相加。
-4. 仅在用户要求剔除重点组或检验剔除后趋势时使用 probe_driver，test_id 为 test_factor 返回的 evidence_id。
+4. 仅在 confirmed 和 probe_required 都为 true 时使用 probe_driver，test_id 为 test_factor 返回的 evidence_id。
 工具调用的依赖必须来自已成功返回的上一批，不能猜编号。若修改样本查询，先前所有检验均作废。
 5. 证据够用后只回复“完成”。程序输出统计数字、结论和引用。不要编造原因、数据或样本。
 """
@@ -47,14 +48,12 @@ def stats(rows, index):
             for r in rows]
 
 
-def requires_probe(question):
-    return bool(re.search(r"(?<!不)(?:剔除|去掉|移除|排除|去除|拿掉)", question))
-
-
 def submit_when(scope, evidence):
     last = evidence[-1]
-    return (last["name"] == "test_factor" and last["data"]["sufficient"]
-            and not requires_probe(scope["question"]))
+    if last["name"] != "test_factor" or not last["data"]["sufficient"]:
+        return False
+    sample = evidence[last["arguments"]["sample_id"]-1]
+    return not sample["data"]["probe_required"]
 
 
 def verify(scope, evidence, gaps):
@@ -66,6 +65,9 @@ def verify(scope, evidence, gaps):
     args, data = sample["arguments"], sample["data"]
     try:
         validate_sample(data["rows"], args["periods"])
+        probe_required = requires_probe(scope["question"], args["probe_request"])
+        if data["probe_required"] != probe_required:
+            raise ToolError("复查要求与当前问题不符，请按当前口径重查。")
     except ToolError as exc:
         return Review("invalid_sample", feedback=str(exc))
     rows = totals(data)
@@ -114,7 +116,9 @@ def verify(scope, evidence, gaps):
         return Review("missing_test", feedback="请用 test_factor 对当前样本至少检验一种分组假设。")
     elif args["stop_when"] != "model" and not reached and len(groups) < len(args["axes"]):
         return Review("missing_alternative", feedback="尚未达到主要因素判据，请检验另一个未查维度。")
-    elif not probes and requires_probe(scope["question"]):
+    elif probes and not probe_required:
+        return Review("unexpected_probe", feedback="请按原始样本复算，无需剔除重点组。")
+    elif not probes and probe_required:
         return Review("missing_probe", feedback="用户要求复查，请对已检验的分组调用 probe_driver。")
     else:
         if args["stop_when"] != "model":

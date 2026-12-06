@@ -21,6 +21,8 @@ from .rates import components, matches, points, rate
 class Sample(Arguments):
     metric: str = Field(min_length=1, max_length=42)
     direction: Literal["up", "down"]
+    probe_request: str = Field(default="", max_length=120, description=(
+        "原样摘录用户要求去掉贡献最大组再复查的短句。只筛选原始样本、否定或未要求复查时留空。"))
     stop_when: Literal["model", "major_mix", "major_within", "major_either"] = Field(
         default="model", description="用户要求找到主要因素就停止时，选构成、组内变化或任一达到一半。否则选 model")
     periods: list[str] = Field(min_length=2, max_length=2, description="明确的前后两个 YYYY-MM，时间升序")
@@ -36,6 +38,33 @@ class Test(Arguments):
 
 class Probe(Arguments):
     test_id: int = Field(ge=1, description="已核对的分组检验证据编号")
+
+
+_REMOVE = r"(?:剔除|去掉|移除|排除|去除|拿掉|扣除|除去|不考虑|不计入|不含|不算)"
+_DRIVER = r"(?:重点|主要|最大|最高|首要|头号|贡献(?:度)?第一|该组|这(?:一|个)?组|那(?:一|个)?组)"
+_DENY = r"(?:不(?:用|必|需(?:要)?|要|再|做|允许|应|可以)?|无需|无须|别|禁止|请勿|避免)(?:再|另外|单独|额外|进行|做)?"
+
+
+def requires_probe(question: str, quote: str = "") -> bool:
+    """只判断重点组复查，原始样本的过滤条件交给样本查询处理。"""
+    text = "".join(question.split())
+    excerpt = "".join(quote.split())
+    if excerpt and excerpt not in text:
+        raise ToolError("复查要求必须摘录自用户原文。未要求剔除重点组时将 probe_request 留空。")
+    requested = False
+    for clause in re.split(r"[，,。；;！？]", text):
+        if not clause:
+            continue
+        if re.search(_DENY + _REMOVE, clause):
+            continue
+        if re.search(_REMOVE + r"(?:其中|同向|净|总|变化|影响|降幅|增幅|贡献度?|排名|占比|最)?"
+                     r"(?:净)?(?:贡献度?)?(?:为|排在|排|的)?" + _DRIVER, clause):
+            requested = True
+        # 允许模型用题面片段标记其他说法，但单纯的过滤条件不能触发第二次查询。
+        if (excerpt and (clause in excerpt or excerpt in clause) and re.search(_DRIVER, clause)
+                and re.search(r"剩余|其余|其他|之外|以外|拿走|去掉它|忽略|撇开", clause)):
+            requested = True
+    return requested
 
 
 def sample_sql(spec: Sample, catalog: Catalog) -> str:
@@ -110,6 +139,7 @@ def experiment_tools(catalog: Catalog):
         return await asyncio.to_thread(execute_sql, catalog, sql)
 
     async def compare(spec: Sample, ctx: EvidenceContext):
+        probe_required = requires_probe(ctx.question, spec.probe_request)
         if (spec.periods[0] >= spec.periods[1]
                 or not all(re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", p) for p in spec.periods)):
             raise ToolError("必须指定两个不同的 YYYY-MM，按时间先后排列。")
@@ -126,6 +156,7 @@ def experiment_tools(catalog: Catalog):
             FROM samples GROUP BY period ORDER BY period""")
         validate_sample(fact["rows"], spec.periods)
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
+        fact["probe_required"] = probe_required
         return Output(f"核实{spec.metric}的变化方向", fact)
 
     async def test(args: Test, ctx: EvidenceContext):
@@ -157,6 +188,8 @@ def experiment_tools(catalog: Catalog):
     async def probe(args: Probe, ctx: EvidenceContext):
         test = current(ctx.evidence, args.test_id, "test_factor")
         sample = current(ctx.evidence, test["arguments"]["sample_id"], "compare_rate")
+        if not sample["data"]["probe_required"]:
+            raise ToolError("本次未要求剔除重点组，不要追加复查。请按当前假设和停止条件判断是否完成。")
         rows = totals(sample["data"])
         _, _, driver = consistent(rows, test["data"]["rows"])
         if not driver.comparable:
