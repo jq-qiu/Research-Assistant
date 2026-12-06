@@ -4,8 +4,10 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .population import ORDER_POPULATIONS, Population
 
 
 HOME = Path(__file__).resolve().parents[3] / ".insightagent"
@@ -95,6 +97,7 @@ class Catalog:
     path: Path
     version: str
     counts: dict[str, int]
+    populations: dict[str, Population] = field(default_factory=dict, kw_only=True)
 
     def describe(self) -> dict:
         return {name: {"rows": self.counts[name], "grain": table.grain, "key": table.key,
@@ -108,6 +111,6 @@ def load_catalog(path: Path = DATABASE) -> Catalog:
             counts = json.loads(counts)
             if version != version_for(digest) or counts.keys() != TABLES.keys():
                 raise ValueError
-            return Catalog(path, version, counts)
+            return Catalog(path, version, counts, populations=ORDER_POPULATIONS)
     except (sqlite3.Error, ValueError, TypeError, AttributeError):
         raise ValueError("Olist 数据未就绪，请运行 python -m app.olist.prepare 导入公开数据。") from None

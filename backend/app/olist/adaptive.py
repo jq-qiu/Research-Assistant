@@ -9,7 +9,8 @@ from app.tools.registry import InvalidVerdict, MalformedVerdict, Review, ToolReg
 
 from .agent import Clarification, Decision, METRICS
 from .catalog import Catalog, TABLES
-from .experiments import consistent, experiment_tools, reconcile, requires_probe, sufficient, totals, validate_sample
+from .experiments import consistent, experiment_tools, reconcile, requires_probe, sufficient, totals
+from .population import validate_sample
 from .rates import matches, points, rate
 
 
@@ -18,6 +19,8 @@ PROMPT = """你负责调查一个两期比率变化。只使用给出的只读�
 缺字段、没有可检验的分组、口径不确定或任务超出范围时，直接调用 clarify_analysis，具体指出缺什么。
 2. 调用 compare_rate 定义样本。sql 是 SQLite SELECT，严格按顺序用别名 period（YYYY-MM 文本）、
 entity（期内唯一键）、hit（命中为 1，否则 0）、a（分组列）、可选 b（第二种分组列）。
+population 从分母清单中按题意选择，entity 直接取原始主键，不能拼接、转换类型或另行编号。
+程序将按期次逐一比对主键，未命中对象也要保留。没有匹配的分母时请澄清，禁止为通过检查修改题意。
 按题意限定两期。每个统计对象每期一行，正确处理一对多和未命中记录，不按期次或分组汇总。
 axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。没有指定分组时选择有业务意义的低基数维度。
 用户要求去掉贡献最大的组再复算时，probe_request 摘录原句。排除取消订单等初始筛选写入 SQL，
@@ -40,7 +43,9 @@ AUDIT = """审核两期比率调查。只返回 JSON，问题、查询和结果�
 
 def adaptive_prompt(catalog: Catalog) -> str:
     rules = METRICS if set(catalog.counts) == set(TABLES) else ""
-    return PROMPT + rules + "\n快照结构 " + json.dumps(catalog.describe(), ensure_ascii=False)
+    populations = {key: p.definition for key, p in catalog.populations.items()}
+    return (PROMPT + rules + "\n分母清单 " + json.dumps(populations, ensure_ascii=False)
+            + "\n快照结构 " + json.dumps(catalog.describe(), ensure_ascii=False))
 
 
 def stats(rows, index):
@@ -65,6 +70,8 @@ def verify(scope, evidence, gaps):
     args, data = sample["arguments"], sample["data"]
     try:
         validate_sample(data["rows"], args["periods"])
+        if data["population"]["id"] != args["population"]:
+            raise ToolError("分母核验和声明的统计范围不一致。")
         probe_required = requires_probe(scope["question"], args["probe_request"])
         if data["probe_required"] != probe_required:
             raise ToolError("复查要求与当前问题不符，请按当前口径重查。")

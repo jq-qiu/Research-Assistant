@@ -15,12 +15,15 @@ from .agent import execute_sql
 from .amounts import amount_problem
 from .catalog import Catalog, TABLES
 from .periods import explicit_months
+from .population import summary_sql, validate_sample
 from .rates import components, matches, points, rate
 
 
 class Sample(Arguments):
     metric: str = Field(min_length=1, max_length=42)
     direction: Literal["up", "down"]
+    population: str = Field(default="all", min_length=1, max_length=64,
+                            description="选择题目指定的分母标识，按提示词的分母清单选取，禁止按命中状态缩小范围。")
     probe_request: str = Field(default="", max_length=120, description=(
         "原样摘录用户要求去掉贡献最大组再复查的短句。只筛选原始样本、否定或未要求复查时留空。"))
     stop_when: Literal["model", "major_mix", "major_within", "major_either"] = Field(
@@ -103,14 +106,6 @@ def totals(meta: dict) -> list:
     return [r[:3] for r in meta["rows"]]
 
 
-def validate_sample(rows, periods):
-    if [r[0] for r in rows] != periods:
-        raise ToolError("实际覆盖的期次与声明的两期不一致。检查筛选和日期格式，数据不足时请澄清。")
-    if any(n != unique or n != valid or n <= 0 or type(hits) is not int or not 0 <= hits <= n
-           for _, n, hits, _, unique, valid in rows):
-        raise ToolError("每期每个样本必须恰好一行，实体键不能为空，命中标记必须为整数 0 或 1。请修正关联或缺值。")
-
-
 def consistent(rows, groups):
     parts = components(rows, groups)
     if not parts or sum(a+b for _, a, b in parts) != rate(rows[1]) - rate(rows[0]):
@@ -148,13 +143,15 @@ def experiment_tools(catalog: Catalog):
                 all(p.endswith(m) for p, m in zip(spec.periods, pair, strict=True))
                 for pair in (months, months[::-1])):
             raise ToolError("样本月份与题面不一致，请按实际指定的两期重查。")
+        if not catalog.populations:
+            raise NeedsInput("没有可独立核对的分母，请先确认月度主表、月份列和对象主键。")
+        population = catalog.populations.get(spec.population)
+        if not population:
+            raise ToolError("未知的分母标识，请按分母清单和原始问题选择。没有适用的定义时请澄清。")
         source = sample_sql(spec, catalog)
-        fact = await run(f"""WITH samples AS ({source})
-            SELECT period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '无' AS 剔除组,
-                   COUNT(DISTINCT entity) AS 去重数,
-                   COUNT(CASE WHEN hit IN (0,1) THEN 1 END) AS 有效标记
-            FROM samples GROUP BY period ORDER BY period""")
+        fact = await run(summary_sql(population, source, spec.periods))
         validate_sample(fact["rows"], spec.periods)
+        fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
         fact["probe_required"] = probe_required
         return Output(f"核实{spec.metric}的变化方向", fact)

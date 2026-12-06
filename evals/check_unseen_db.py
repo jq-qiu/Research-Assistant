@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.models.client import ModelClient
 from app.olist.agent import execute_sql
 from app.olist.catalog import Catalog
+from app.olist.population import monthly_population
 from app.runtime.agent import Agent
 from app.olist.snapshot import snapshot_prompt, snapshot_registry
 
@@ -33,9 +34,11 @@ def build(directory, name, ddl):
         # 只处理下方固定的合成库。模型可见结构和行数，看不到插入语句、评测答案或版本表。
         schema = {table: {"ddl": sql, "rows": db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]}
                   for table, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='table'")}
+        populations = monthly_population(db, schema)
         db.execute("CREATE TABLE manifest(version TEXT)")
         db.execute("INSERT INTO manifest VALUES (?)", (name,))
-    return Snapshot(path, name, {table: meta["rows"] for table, meta in schema.items()}, schema)
+    return Snapshot(path, name, {table: meta["rows"] for table, meta in schema.items()}, schema,
+                    populations=populations)
 
 
 DATABASES = {

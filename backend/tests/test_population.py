@@ -1,0 +1,89 @@
+"""核对分母的集合、统计范围及在真实调查过程中的纠错行为。"""
+
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import AsyncMock
+
+from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
+from app.olist.experiments import Sample, experiment_tools
+from app.runtime.agent import Agent
+from app.tools.base import EvidenceContext, NeedsInput, ToolError
+from tests.test_olist import APPROVED, SAMPLE, fixture
+from tests.test_semantic import request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
+from adaptive_cases import CASES, ddl
+from check_unseen_db import build
+
+
+PRINT = next(c for c in CASES if c.key == "多次事件")
+JOB = dict(metric="返工率", direction="down", periods=["2024-11", "2024-12"], axes=["印刷类型"])
+SAMPLES = """SELECT j.finished_month AS period, j.job_id AS entity, MAX(COALESCE(r.redone,0)) AS hit,
+                    j.style AS a FROM job j LEFT JOIN redo r ON j.job_id=r.job_id
+             GROUP BY j.finished_month,j.job_id,j.style"""
+ONLY_HITS = SAMPLES.replace("LEFT JOIN", "INNER JOIN")
+
+
+class PopulationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.catalog = build(self.folder, "jobs", ddl("printing"))
+
+    async def compare(self, sql, catalog=None, **options):
+        compare = experiment_tools(catalog or self.catalog)[0]
+        spec = Sample(**dict(JOB, sql=sql, **options))
+        return await compare.handler(spec, EvidenceContext("", ()))
+
+    async def test_exclusion_and_equal_count_substitution_are_both_rejected(self):
+        with self.assertRaisesRegex(ToolError, "应有 29，实际 12，匹配 12"):
+            await self.compare(ONLY_HITS)
+        with self.assertRaisesRegex(ToolError, "应有 29，实际 29，匹配 28"):
+            await self.compare(SAMPLES.replace("j.job_id AS entity", "CASE WHEN j.job_id=1 THEN 30 ELSE j.job_id END AS entity"))
+        with self.assertRaisesRegex(ToolError, "未知的分母"):
+            await self.compare(SAMPLES, population="redo")
+
+    async def test_incomplete_join_never_becomes_evidence_and_can_be_corrected(self):
+        model = AsyncMock()
+        model.chat.side_effect = [
+            request("compare_rate", sql=ONLY_HITS, **JOB),
+            request("compare_rate", sql=SAMPLES, **JOB),
+            request("test_factor", sample_id=1, axis="a", hypothesis="within"),
+            request("probe_driver", test_id=2), {"content": "完成"}, APPROVED,
+        ]
+        agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+        result = await agent.run(PRINT.question)
+        self.assertEqual((result.status, result.calls, len(result.evidence)), ("completed", 4, 3), result.answer)
+        rows = result.evidence[0]["data"]["rows"]
+        self.assertEqual([r[1:] for r in rows], [[29, 12, "无", 29, 29, 29, 29], [29, 5, "无", 29, 29, 29, 29]])
+        self.assertIn("变化 -24.138 个百分点", result.answer)
+        rows[0][-1] -= 1
+        self.assertFalse(verify({"question": PRINT.question}, result.evidence, set()).answer)
+
+    async def test_monthly_key_is_independent_of_table_and_column_names(self):
+        cat = build(self.folder, "example", """CREATE TABLE changes(ref TEXT PRIMARY KEY, posted_month TEXT);
+            INSERT INTO changes VALUES ('a','2024-11'), ('b','2024-12');""")
+        sql = "SELECT posted_month AS period, ref AS entity, 0 AS hit, '全部' AS a FROM changes"
+        result = await self.compare(sql, cat)
+        self.assertEqual([r[-2:] for r in result.data["rows"]], [[1, 1], [1, 1]])
+        ambiguous = build(self.folder, "ambiguous", """CREATE TABLE x(id TEXT PRIMARY KEY, month TEXT);
+            CREATE TABLE y(id TEXT PRIMARY KEY, month TEXT);""")
+        with self.assertRaises(NeedsInput):
+            await self.compare(sql, ambiguous)
+
+    async def test_orders_use_business_scope_instead_of_all_rows(self):
+        orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"
+        items = SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10"
+        catalog = fixture(self.folder / "olist.db", orders=orders, order_items=items)
+        sql = """SELECT substr(o.order_purchase_timestamp,1,7) AS period, o.order_id AS entity,
+                        t.items>1 AS hit, o.order_status AS a
+                 FROM orders o JOIN order_totals t USING(order_id)
+                 WHERE o.order_status='delivered' AND t.items>0"""
+        options = dict(periods=["2018-07", "2018-08"], metric="多件占比", axes=["状态"])
+        result = await self.compare(sql, catalog, population="delivered_items", **options)
+        self.assertEqual([r[1:3] for r in result.data["rows"]], [[1, 1], [1, 0]])
+        with self.assertRaisesRegex(ToolError, "应有 2，实际 1"):
+            await self.compare(sql, catalog, population="delivered", **options)
+        with self.assertRaisesRegex(ToolError, "应有 3，实际 1"):
+            await self.compare(sql, catalog, **options)
