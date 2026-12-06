@@ -80,6 +80,15 @@ class AdaptiveEvalTests(unittest.TestCase):
                 self.assertTrue(grade(case, result))
         result.answer = answer.replace("30.556%", "30.56%")
         self.assertFalse(grade(case, result))
+        # 模型给自己的标签和正文一起改错时仍须拒绝。
+        for key, value, old, new in [("metric", "次月留存率", "超时率", "次月留存率"),
+                                     ("axes", ["会员等级"], "仓库", "会员等级")]:
+            previous = evidence[0]["arguments"][key]
+            evidence[0]["arguments"][key] = value
+            result.answer = answer.replace(old, new)
+            self.assertTrue(grade(case, result))
+            evidence[0]["arguments"][key] = previous
+        result.answer = answer
         groups[0][-1] += 1
         self.assertTrue(grade(case, result))
 

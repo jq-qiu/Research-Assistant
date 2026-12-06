@@ -8,6 +8,12 @@ from monthly_grading import normalize, percent, points
 
 
 FIELDS = ("期次", "样本数", "命中数", "剔除组")
+# 业务标签独立于模型参数。自选维度也必须与该维度的原始计数对应。
+METRICS = {
+    "locker": r"(?:入柜月)?(?:超时包裹占比|包裹超时率|超时率)(?:\(停留(?:严格超过|超过|>)48小时\))?",
+    "printing": r"(?:完工月)?(?:返工工单占比|工单返工率|返工率)",
+}
+AXES = {"locker": {1: "仓库", 2: "场地"}, "printing": {1: "印刷类型", 2: "班次"}}
 
 
 def rate(row):
@@ -23,14 +29,15 @@ def reference_groups(case, months):
             offset = 2 * months.index(month)
             row[offset] += count
             row[offset+1] += hits
-        yield groups
+        yield AXES[case.db][axis], groups
 
 
 def factor_patterns(case, sample, index, item, rows):
     args = item["arguments"]
     groups = {label: counts for label, *counts in item["data"]["rows"]}
     months = [row[0] for row in rows]
-    if len(groups) != len(item["data"]["rows"]) or groups not in reference_groups(case, months):
+    label = normalize(sample["axes"][{"a": 0, "b": 1}[args["axis"]]])
+    if len(groups) != len(item["data"]["rows"]) or (label, groups) not in reference_groups(case, months):
         raise ValueError("分组数据不符")
     old, new = rows
     delta = rate(new) - rate(old)
@@ -41,7 +48,6 @@ def factor_patterns(case, sample, index, item, rows):
     driver = max(contributions, key=lambda label: case.direction*contributions[label])
     kind, effect = {"mix": ("样本构成", mix), "within": ("组内比率", within)}[args["hypothesis"]]
     verdict = "没有贡献" if not effect else "与总变化同向" if effect*delta > 0 else "方向相反"
-    label = normalize(sample["axes"][{"a": 0, "b": 1}[args["axis"]]])
     return driver, [
         rf"按{re.escape(label)}检验{kind}变化,结果为{verdict}。\[{index}\]",
         rf"样本构成贡献{points(mix)},组内变化贡献{points(within)}。",
@@ -71,6 +77,10 @@ def check_report(case, result, cited, rows):
         return "两期汇总引用不符"
     if sample["direction"] != ("up" if case.direction > 0 else "down"):
         return "调查方向与题面不符"
+    if not re.fullmatch(METRICS[case.db], normalize(sample["metric"])):
+        return "指标与独立题面定义不符"
+    if not set(sample["axes"]) <= {AXES[case.db][i] for i in case.axes}:
+        return "维度与独立题面定义不符"
     patterns = [rf"{re.escape(normalize(sample['metric']))}变化{points(delta)}。\[{start}\]",
                 *stat_patterns(rows[:2], start)]
     drivers = {}
