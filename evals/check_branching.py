@@ -82,6 +82,7 @@ async def run(path):
                 record = dict(trial=trial, swap=swap, model=model.chat_model, budget=asdict(budget),
                               tools=[e.data["name"] for e in events if e.kind == "tool.started"],
                               failures=[e.data["code"] for e in events if e.kind == "tool.failed"],
+                              plan_retries=[e.data["code"] for e in events if e.kind == "plan.retry"],
                               review_retries=[e.data["code"] for e in events if e.kind == "verification.retry"],
                               rejected=[e.data["code"] for e in events if e.kind == "verification.failed"],
                               diagnostics=[e.data["summary"] for e in events if e.kind == "tool.failed"],

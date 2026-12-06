@@ -22,6 +22,14 @@ class InvalidPlan(Exception):
     """任务规划的结构无效，禁止继续执行。"""
 
 
+class RepairablePlan(InvalidPlan):
+    """规划器可依据本地错误码重新提取任务，不转发无效计划原文。"""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class Review:
     """证据齐全时交付核算后的答案，缺证据时向模型返回补查要求。"""

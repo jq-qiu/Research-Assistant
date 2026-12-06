@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
 from app.olist.experiments import Sample, experiment_tools
 from app.runtime.agent import Agent
+from app.runtime.budget import Budget
 from app.tools.base import EvidenceContext, NeedsInput, ToolError
 from tests.test_olist import APPROVED, SAMPLE, fixture
 from tests.test_semantic import request
@@ -180,6 +181,45 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
             result = await agent.run(PRINT.question)
             self.assertIn(result.status, ("failed", "needs_input"))
             self.assertEqual(result.calls, 0)
+            self.assertEqual(result.turns, 1 if "axis_columns" in change else 2)
+
+    async def test_plan_retry_keeps_user_request_and_executes_only_after_repair(self):
+        question = PRINT.question + "先检验印刷类型，还可以查班次，请根据结果决定。"
+        corrected = json.loads(PLAN["content"])
+        corrected["task"].update(axes=["印刷类型", "班次"], axis_columns=["style", "shift"])
+        model, events = AsyncMock(), []
+        model.chat.side_effect = [
+            PLAN, {"content": json.dumps(corrected)},
+            request("compare_rate", sql=SAMPLES.replace("j.style AS a", "j.style AS a,j.shift AS b")),
+            request("test_factor", sample_id=1, axis="a", hypothesis="within"),
+            request("probe_driver", test_id=2), {"content": "完成"}, APPROVED,
+        ]
+        agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+        result = await agent.run(question, on_event=events.append)
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 3, 7), result.answer)
+        self.assertEqual([e.data["code"] for e in events if e.kind == "plan.retry"], ["missing_alternative"])
+        self.assertEqual(result.evidence[0]["arguments"]["axis_columns"], ["style", "shift"])
+        retry = model.chat.call_args_list[1].args[0]
+        self.assertIn("两个候选", retry[0]["content"])
+        self.assertEqual(json.loads(retry[1]["content"])["question"], question)
+
+    async def test_invalid_plan_retry_needs_budget_and_cannot_run_forever(self):
+        for limit, turns in ((1, 1), (2, 1), (3, 2), (8, 2)):
+            model = AsyncMock()
+            model.chat.return_value = {"content": "无效的任务"}
+            agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog),
+                          Budget(max_turns=limit))
+            result = await agent.run(PRINT.question)
+            self.assertEqual((result.reason, result.calls, result.turns), ("invalid_plan", 0, turns))
+
+    async def test_deduplication_is_not_an_alternative_and_no_early_stop_is_respected(self):
+        question = PRINT.question + "先按工单去重，再按印刷类型检验。即使找到主要构成因素也不要提前停止。"
+        response = json.loads(PLAN["content"])
+        response["task"]["stop_when"] = "major_mix"
+        plan = adaptive_registry(self.catalog).planner
+        scope = await plan(question, [], {}, AsyncMock(return_value=json.dumps(response)))
+        task = scope["inputs"]["compare_rate"]
+        self.assertEqual((task["axes"], task["stop_when"]), (["印刷类型"], "model"))
 
     async def test_month_is_not_a_group_and_largest_is_not_a_stopping_threshold(self):
         plan = adaptive_registry(self.catalog).planner

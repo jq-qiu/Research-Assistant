@@ -8,7 +8,7 @@ from pydantic import Field, ValidationError
 from sqlglot import exp, parse_one
 
 from app.tools.base import Arguments, NeedsInput, ToolError
-from app.tools.registry import AskModel, InvalidPlan
+from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
 from .catalog import Catalog
 from .periods import explicit_months
@@ -51,6 +51,14 @@ stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 mod
 历史仅用于解析补充说明和追问，本轮明确要求优先。"""
 
 
+REPAIR = {
+    "invalid_task": "上一份计划结构不完整。请核对必填字段、枚举和 JSON 结构。",
+    "request_mismatch": "请重新核对题面中的方向、月份顺序和各分组对应的列。",
+    "invalid_quote": "指标、命中条件和剔除要求需从原文逐字摘录，不能改写。未要求剔除时留空。",
+    "missing_alternative": "题面要求先查一个维度，再视结果决定是否查另一个。按顺序列出两个候选及各自来源列。",
+}
+
+
 def compact(text):
     return "".join(text.split())
 
@@ -88,6 +96,8 @@ def stopping_rule(question: str, proposed: str) -> str:
     for clause in re.split(r"[。！？；;]", compact(question)):
         if not re.search("主要|主因|过半|一半|50[%％]", clause):
             continue
+        if re.search(r"(?:不(?:要|能|应|可)?|别|禁止)(?:提前|立即|就)?(?:停|结束)", clause):
+            return "model"
         if not re.search("找到|寻找|停止|结束|为止|即可", clause):
             continue
         mix = bool(re.search("构成|组成|结构", clause))
@@ -109,6 +119,10 @@ def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
               if column.lower() not in time_columns]
     if not groups:
         raise NeedsInput("比较月份本身不能解释两期差异，请指定一个业务分组维度。")
+    # 两个维度共享一次样本查询。漏掉备选字段后，即使首个假设失败也无法继续取证。
+    if (re.search(r"先(?:按|查|检验|看|分析).{1,60}?(?:还可(?:以)?查|必要时再(?:查|按))[^，。！？；]", compact(question))
+            and len({column.lower() for _, column in groups}) < 2):
+        raise RepairablePlan("missing_alternative")
     values["axes"] = [label for label, _ in groups]
     values["axis_columns"] = [column for _, column in groups]
     return values
@@ -118,12 +132,13 @@ def rate_planner(catalog: Catalog):
     async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
         payload = {"question": question, "history": history, "schema": catalog.describe(),
                    "populations": {k: v.definition for k, v in catalog.populations.items()}}
-        result = await ask([{"role": "system", "content": PLAN},
+        prompt = PLAN + "\n" + REPAIR.get(previous.get("plan_error"), "")
+        result = await ask([{"role": "system", "content": prompt},
                             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
         try:
             decision = Plan.model_validate_json(result)
         except ValidationError:
-            raise InvalidPlan from None
+            raise RepairablePlan("invalid_task") from None
         if decision.decision == "clarify" and decision.feedback.strip():
             raise NeedsInput(decision.feedback)
         task = decision.task
@@ -132,15 +147,17 @@ def rate_planner(catalog: Catalog):
         try:
             check_request(task, question)
         except ToolError as exc:
-            raise InvalidPlan from exc
+            raise RepairablePlan("request_mismatch") from exc
         if task.population not in catalog.populations:
             raise NeedsInput("现有分母定义不涵盖此范围，请明确样本范围。")
-        if not task.axis_columns or not task.hit_definition.strip():
-            raise InvalidPlan
+        if not task.axis_columns or not task.hit_definition.strip() or not task.metric.strip():
+            raise RepairablePlan("invalid_task")
         source = [compact(question), *(compact(m["content"]) for m in history if m["role"] == "user")]
         for label in (task.metric, task.hit_definition):
             if not any(compact(label) in text for text in source):
-                raise InvalidPlan
+                raise RepairablePlan("invalid_quote")
+        if compact(task.probe_request) not in source[0]:
+            raise RepairablePlan("invalid_quote")
         columns = columns_in(catalog)
         for label, column in zip(task.axes, task.axis_columns, strict=True):
             if column.lower() not in columns:

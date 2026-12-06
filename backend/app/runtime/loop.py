@@ -11,7 +11,7 @@ from langgraph.types import Command, interrupt
 
 from app.models.usage import UsageSink
 from app.tools.base import NeedsInput
-from app.tools.registry import InvalidPlan, InvalidVerdict, MalformedVerdict, ToolRegistry
+from app.tools.registry import InvalidPlan, InvalidVerdict, MalformedVerdict, RepairablePlan, ToolRegistry
 
 from .budget import Budget
 from .checkpoint import CheckpointError, restore, snapshot
@@ -213,8 +213,18 @@ class RunGraph:
             return self.finish("stopped", "turn_limit", "已达到最大模型轮数。")
         if self.registry.planner:
             try:
-                p.scope = await self.registry.planner(p.question, p.history, p.scope,
-                                                      lambda m: self.structured("planner", m))
+                previous = p.scope
+                for attempt in range(2):
+                    try:
+                        p.scope = await self.registry.planner(p.question, p.history, previous,
+                                                              lambda m: self.structured("planner", m))
+                        break
+                    except RepairablePlan as exc:
+                        # 纠正计划后至少还要留一轮执行。只有主动声明可纠正的规划器参与。
+                        if attempt or self.state.turns + 1 >= self.budget.max_turns:
+                            raise
+                        self.state.emit("plan.retry", code=exc.code)
+                        previous = {**p.scope, "plan_error": exc.code}
             except InvalidPlan:
                 return self.finish("failed", "invalid_plan", "任务范围格式错误，未执行工具。")
             except NeedsInput as exc:
