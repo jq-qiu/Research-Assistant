@@ -15,23 +15,17 @@ from app.tools.base import Arguments, EvidenceContext, MissingEvidence, NeedsInp
 from .agent import execute_sql
 from .amounts import amount_problem
 from .catalog import Catalog, TABLES
-from .periods import explicit_months
+from .rate_task import RateTask, check_request
 from .population import summary_sql, validate_sample
 from .rates import components, matches, points, rate
 
 
-class Sample(Arguments):
-    metric: str = Field(min_length=1, max_length=42)
-    direction: Literal["up", "down"]
-    population: str = Field(default="all", min_length=1, max_length=64,
-                            description="选择题目指定的分母标识，按提示词的分母清单选取，禁止按命中状态缩小范围。")
-    probe_request: str = Field(default="", max_length=120, description=(
-        "原样摘录用户要求去掉贡献最大组再复查的短句。只筛选原始样本、否定或未要求复查时留空。"))
-    stop_when: Literal["model", "major_mix", "major_within", "major_either"] = Field(
-        default="model", description="用户要求找到主要因素就停止时，选构成、组内变化或任一达到一半。否则选 model")
-    periods: list[str] = Field(min_length=2, max_length=2, description="明确的前后两个 YYYY-MM，时间升序")
-    axes: list[str] = Field(min_length=1, max_length=2, description="分组 a、b 对应的中文名称，按列顺序")
+class SampleQuery(Arguments):
     sql: str = Field(min_length=1, max_length=2600, description="每个样本一行，依次输出 period, entity, hit, a 及可选 b")
+
+
+class Sample(RateTask):
+    sql: str = Field(min_length=1, max_length=2600, description="样本 SQL")
 
 
 class Test(Arguments):
@@ -59,10 +53,11 @@ def requires_probe(question: str, quote: str = "") -> bool:
     for clause in re.split(r"[，,。；;！？]", text):
         if not clause:
             continue
-        if re.search(_DENY + _REMOVE, clause):
+        if re.search(_DENY + _REMOVE, clause) or re.search(_DENY + r"(?:对|把|将).{0,18}" + _REMOVE, clause):
             continue
-        if re.search(_REMOVE + r"(?:其中|同向|净|总|变化|影响|降幅|增幅|贡献度?|排名|占比|最)?"
-                     r"(?:净)?(?:贡献度?)?(?:为|排在|排|的)?" + _DRIVER, clause):
+        if (re.search(_REMOVE + r"(?:掉)?(?:这个|那个|其中)?(?:同向|净|总|变化|影响|降幅|增幅|贡献度?|排名|占比|最)?"
+                      r"(?:净)?(?:贡献度?)?(?:为|排在|排|的)?" + _DRIVER, clause)
+                or re.search(_DRIVER + r"(?:的)?(?:那个|这个)?(?:买家州|州|地区|仓库|组|分组)?" + _REMOVE, clause)):
             requested = True
         # 允许模型用题面片段标记其他说法，但单纯的过滤条件不能触发第二次查询。
         if (excerpt and (clause in excerpt or excerpt in clause) and re.search(_DRIVER, clause)
@@ -91,11 +86,14 @@ def sample_sql(spec: Sample, catalog: Catalog) -> str:
                       else f"实际 {len(actual)} 列，要求 {len(expected)} 列")
             raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
                             f"{', '.join(expected)}。保留两期筛选，修正别名或维度数量后重试。")
-        for label, item in zip(spec.axes, tree.selects[3:], strict=True):
+        for pos, (label, item) in enumerate(zip(spec.axes, tree.selects[3:], strict=True)):
             column = item.unalias()
-            if not any(find_all_in_scope(item, exp.Column)):
+            fields = {c.name.lower() for c in find_all_in_scope(item, exp.Column)}
+            if not fields:
                 raise ToolError(f"分组“{label}”必须来自真实字段，不能使用常量占位。"
                                 "若表结构缺少指定的分组字段，请直接澄清缺失字段。")
+            if spec.axis_columns and spec.axis_columns[pos].lower() not in fields:
+                raise ToolError(f"分组“{label}”必须使用已确认的字段 {spec.axis_columns[pos]}，请修正分组表达式。")
             if isinstance(column, exp.Column) and re.fullmatch(r"(?:.*_)?id|entity", column.name, re.I):
                 raise ToolError("请选用业务分组，不能直接把身份标识作为维度。")
         # 只检查单一查询的结构。保留 SQLite 原始函数名及日期语义，结尾换行隔开行注释。
@@ -142,20 +140,13 @@ def reconcile(driver, rows, remaining):
         raise ToolError("剔除复查结果与原始分组及全体样本不一致。")
 
 
-def experiment_tools(catalog: Catalog):
+def experiment_tools(catalog: Catalog, *, planned: bool = False):
     async def run(sql):
         return await asyncio.to_thread(execute_sql, catalog, sql)
 
     async def compare(spec: Sample, ctx: EvidenceContext):
         probe_required = requires_probe(ctx.question, spec.probe_request)
-        if (spec.periods[0] >= spec.periods[1]
-                or not all(re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", p) for p in spec.periods)):
-            raise ToolError("必须指定两个不同的 YYYY-MM，按时间先后排列。")
-        months = explicit_months(ctx.question)
-        if len(months) == 2 and not any(
-                all(p.endswith(m) for p, m in zip(spec.periods, pair, strict=True))
-                for pair in (months, months[::-1])):
-            raise ToolError("样本月份与题面不一致，请按实际指定的两期重查。")
+        check_request(spec, ctx.question)
         if not catalog.populations:
             raise NeedsInput("没有可独立核对的分母，请先确认月度主表、月份列和对象主键。")
         population = catalog.populations.get(spec.population)
@@ -215,7 +206,7 @@ def experiment_tools(catalog: Catalog):
 
     return (
         Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", Sample,
-             compare, uses_evidence=True, retry_on_timeout=False),
+             compare, uses_evidence=True, retry_on_timeout=False, model_input=SampleQuery if planned else None),
         Tool("test_factor", "从最新汇总选一个分组假设检验，分别计算样本构成、组内变化及重点组。", Test,
              test, uses_evidence=True, retry_on_timeout=False),
         Tool("probe_driver", "从分组检验找出同向净贡献最大的组，剔除后重查两期，比对剩余分子分母。", Probe,

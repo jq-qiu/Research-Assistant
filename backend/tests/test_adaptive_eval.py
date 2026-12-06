@@ -28,16 +28,19 @@ class BranchReplayTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(swap=swap), TemporaryDirectory() as folder:
                 catalog = build(Path(folder), "connections", database(swap))
                 # 两份数据使用同一段模型回复，是否发起第三次查询由实际聚合结果决定。
+                task = dict(metric="每次连接断开的比例", direction="up", periods=["2025-01", "2025-02"],
+                            axes=["终端类型", "网络类型"], axis_columns=["terminal", "network"],
+                            stop_when="major_mix", hit_definition="dropped=1")
                 actions = iter([
-                    request("compare_rate", metric="断开比例", direction="up", periods=["2025-01", "2025-02"],
-                            axes=["终端类型", "网络类型"], stop_when="major_mix",
-                            sql="SELECT month AS period, session_id AS entity, dropped AS hit, "
+                    request("compare_rate", sql="SELECT month AS period, session_id AS entity, dropped AS hit, "
                                 "terminal AS a, network AS b FROM connection"),
                     request("test_factor", sample_id=1, axis="a", hypothesis="mix"),
                     request("test_factor", sample_id=1, axis="b", hypothesis="mix"),
                 ])
 
                 async def respond(messages, **kwargs):
+                    if kwargs["json_output"] and "task" in messages[0]["content"]:
+                        return {"content": json.dumps(dict(decision="approve", task=task))}
                     return APPROVED if kwargs["json_output"] else next(actions)
 
                 model = AsyncMock()

@@ -54,6 +54,8 @@ class Tool[T: Arguments]:
     retry_on_timeout: bool = True
     uses_evidence: bool = False
     page_reader: str | None = None
+    # 有固定任务参数时，模型只能填写此处声明的剩余字段。
+    model_input: type[Arguments] | None = None
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.name):
@@ -65,6 +67,6 @@ class Tool[T: Arguments]:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.parameters.model_json_schema(),
+                "parameters": (self.model_input or self.parameters).model_json_schema(),
             },
         }

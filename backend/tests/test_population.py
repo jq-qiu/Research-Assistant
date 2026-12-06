@@ -1,5 +1,6 @@
 """核对分母的集合、统计范围及在真实调查过程中的纠错行为。"""
 
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -20,6 +21,8 @@ from check_unseen_db import build
 
 PRINT = next(c for c in CASES if c.key == "多次事件")
 JOB = dict(metric="返工率", direction="down", periods=["2024-11", "2024-12"], axes=["印刷类型"])
+PLAN = {"content": json.dumps({"decision": "approve", "task": dict(
+    JOB, metric="返工工单占比", axis_columns=["style"], hit_definition="有任意一次返工就算命中")})}
 SAMPLES = """SELECT j.finished_month AS period, j.job_id AS entity, MAX(COALESCE(r.redone,0)) AS hit,
                     j.style AS a FROM job j LEFT JOIN redo r ON j.job_id=r.job_id
              GROUP BY j.finished_month,j.job_id,j.style"""
@@ -47,9 +50,9 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
     async def test_incomplete_join_never_becomes_evidence_and_can_be_corrected(self):
         model = AsyncMock()
         model.chat.side_effect = [
-            APPROVED,
-            request("compare_rate", sql=ONLY_HITS, **JOB),
-            request("compare_rate", sql=SAMPLES, **JOB),
+            PLAN,
+            request("compare_rate", sql=ONLY_HITS),
+            request("compare_rate", sql=SAMPLES),
             request("test_factor", sample_id=1, axis="a", hypothesis="within"),
             request("probe_driver", test_id=2), APPROVED,
         ]
@@ -67,8 +70,8 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_axis_probe_still_requires_approval(self):
         model = AsyncMock()
         model.chat.side_effect = [
-            APPROVED,
-            request("compare_rate", sql=SAMPLES, **JOB),
+            PLAN,
+            request("compare_rate", sql=SAMPLES),
             request("test_factor", sample_id=1, axis="a", hypothesis="within"),
             request("probe_driver", test_id=2),
             {"content": '{"decision":"clarify","feedback":"请明确返工范围"}'},
@@ -96,8 +99,9 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
                     await self.compare(SAMPLES.replace("j.style AS a", f"{value} AS a"))
             model = AsyncMock()
             model.chat.side_effect = [
-                APPROVED,
-                request("compare_rate", sql=SAMPLES.replace("j.style AS a", "1 AS a"), **dict(JOB, axes=["客户级别"])),
+                {"content": json.dumps({"decision": "approve", "task": dict(
+                    JOB, axes=["客户级别"], axis_columns=["style"], hit_definition="返工率")})},
+                request("compare_rate", sql=SAMPLES.replace("j.style AS a", "1 AS a")),
                 request("clarify_analysis", question="缺少客户级别字段，请补充对应列。"),
             ]
             agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
@@ -117,6 +121,41 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("客户级别", result.answer)
         self.assertFalse(result.evidence)
         self.assertIsNone(adaptive_registry(self.catalog, semantic_review=False).planner)
+
+    async def test_fixed_task_cannot_be_overwritten_or_bound_to_the_wrong_column(self):
+        model = AsyncMock()
+        model.chat.side_effect = [
+            PLAN, request("compare_rate", sql=SAMPLES, direction="up"),
+            request("compare_rate", sql=SAMPLES.replace("j.style AS a", "j.shift AS a")),
+            request("compare_rate", sql=SAMPLES),
+            request("test_factor", sample_id=1, axis="a", hypothesis="within"),
+            request("probe_driver", test_id=2), APPROVED,
+        ]
+        events = []
+        agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+        result = await agent.run(PRINT.question, on_event=events.append)
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertEqual([e.data["code"] for e in events if e.kind == "tool.failed"],
+                         ["invalid_arguments", "bad_request"])
+        self.assertEqual(result.evidence[0]["arguments"]["direction"], "down")
+        self.assertEqual(result.evidence[0]["arguments"]["axis_columns"], ["style"])
+        locked = json.loads(model.chat.call_args.args[0][1]["content"])["task"]
+        self.assertEqual(locked["axes"], ["印刷类型"])
+        scope = {"question": PRINT.question, "inputs": {"compare_rate": locked}}
+        self.assertTrue(verify(scope, result.evidence, set()).answer)
+        result.evidence[0]["arguments"]["metric"] = "留存率"
+        self.assertEqual(verify(scope, result.evidence, set()).code, "task_mismatch")
+
+    async def test_reject_wrong_task_before_query(self):
+        for change in (dict(direction="up"), dict(metric="买家留存率"), dict(axis_columns=["absent"])):
+            model = AsyncMock()
+            response = json.loads(PLAN["content"])
+            response["task"].update(change)
+            model.chat.return_value = {"content": json.dumps(response)}
+            agent = Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+            result = await agent.run(PRINT.question)
+            self.assertIn(result.status, ("failed", "needs_input"))
+            self.assertEqual(result.calls, 0)
 
     async def test_orders_use_business_scope_instead_of_all_rows(self):
         orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"

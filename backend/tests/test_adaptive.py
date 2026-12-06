@@ -21,7 +21,6 @@ SPEC = dict(metric="取消率", direction="up", periods=["2018-01", "2018-02"], 
                 order_status='canceled' AS hit, customer_state AS a,
                 CASE WHEN o.customer_id='x' THEN '首批' ELSE '其他' END AS b
                 FROM orders o JOIN customers c USING(customer_id)""")
-COMPARE = request("compare_rate", **SPEC)
 GROUP = request("test_factor", sample_id=1, axis="a", hypothesis="mix")
 PROBE = request("probe_driver", test_id=2)
 DONE = {"content": "完成"}
@@ -41,15 +40,20 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.model = AsyncMock()
         self.events = []
 
-    async def run_steps(self, *replies, question="调查取消率上升，剔除重点组复查", limit=12, turns=8):
-        self.model.chat.side_effect = (APPROVED, *replies)
+    async def run_steps(self, spec, *replies, question=None, limit=12, turns=8):
+        task = dict(spec, axis_columns=["customer_state", "customer_id"], hit_definition="取消率")
+        query = request("compare_rate", sql=task.pop("sql"))
+        if not question:
+            question = "调查取消率" + ("上升" if spec["direction"] == "up" else "下降") + "，剔除重点组复查"
+        plan = {"content": json.dumps({"decision": "approve", "task": task})}
+        self.model.chat.side_effect = (plan, query, *replies)
         agent = Agent(self.model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog),
                       Budget(max_calls=limit, max_turns=turns))
         return await agent.run(question, on_event=self.events.append)
 
     async def test_hypothesis_refuted_then_another_axis_and_probe(self):
         other = request("test_factor", sample_id=1, axis="b", hypothesis="within")
-        result = await self.run_steps(COMPARE, GROUP, other, PROBE, DONE, APPROVED)
+        result = await self.run_steps(SPEC, GROUP, other, PROBE, DONE, APPROVED)
         self.assertEqual((result.status, result.calls), ("completed", 4), result.answer)
         self.assertIn("按州检验样本构成变化，结果为没有贡献", result.answer)
         self.assertIn("按买家类型检验组内比率变化，结果为与总变化同向", result.answer)
@@ -66,17 +70,19 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
 
     def test_probe_intent_distinguishes_filter_negation_and_recheck(self):
         for question in ("不用剔除任何州", "不需要去掉重点组", "请勿剔除贡献最大的组", "不剔除最大组",
+                         "不需要对重点组做剔除复查", "不要把贡献最大的州剔除",
                          "排除取消订单后分析已签收订单", "排除取消订单后查贡献最大的州", "剔除空值再找重点组"):
             self.assertFalse(requires_probe(question, question), question)
         for question in ("不考虑贡献最大的州，重新算一次", "请剔除贡献最大的州", "剔除同向净贡献最大的组",
-                         "找到后去掉该组", "排除取消订单后，剔除重点组再算一次"):
+                         "请帮我剔除掉贡献最大的州再复查", "把同向贡献最大的州剔除后再算一次",
+                         "先筛除无效数据，再剔除这个贡献最大的组", "找到后去掉该组", "排除取消订单后，剔除重点组再算一次"):
             self.assertTrue(requires_probe(question), question)
         self.assertTrue(requires_probe("看看重点组以外的趋势", "重点组以外的趋势"))
         with self.assertRaises(ToolError):
             requires_probe("按州拆分", "去掉重点组")
 
     async def test_no_probe_on_negation_even_if_model_attempts_it(self):
-        result = await self.run_steps(COMPARE, GROUP, PROBE, DONE, APPROVED,
+        result = await self.run_steps(SPEC, GROUP, PROBE, DONE, APPROVED,
                                       question="调查取消率上升，不需要去掉重点组")
         self.assertEqual(result.status, "completed", result.answer)
         self.assertFalse(result.evidence[0]["data"]["probe_required"])
@@ -84,19 +90,19 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("剔除 O'B", result.answer)
 
     async def test_recheck_can_be_requested_without_exclusion_verb(self):
-        compare = request("compare_rate", **dict(SPEC, stop_when="major_within", probe_request="重点组以外的趋势"))
-        result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED, question="请复核重点组以外的趋势")
+        compare = dict(SPEC, stop_when="major_within", probe_request="重点组以外的趋势")
+        result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED, question="调查取消率，请复核重点组以外的趋势")
         self.assertEqual(result.status, "completed", result.answer)
         self.assertIn("剔除 O'B 后趋势反转", result.answer)
 
     async def test_premature_delivery_must_collect_real_evidence(self):
-        result = await self.run_steps(COMPARE, DONE, GROUP, DONE, PROBE, DONE, APPROVED)
+        result = await self.run_steps(SPEC, DONE, GROUP, DONE, PROBE, DONE, APPROVED)
         self.assertEqual(result.status, "completed", result.answer)
         self.assertEqual([e.data["code"] for e in self.events if e.kind == "verification.failed"],
                          ["missing_test", "missing_probe"])
 
     async def test_false_premise_stops_without_a_probe(self):
-        result = await self.run_steps(request("compare_rate", **dict(SPEC, direction="down")), APPROVED,
+        result = await self.run_steps(dict(SPEC, direction="down"), APPROVED,
                                       question="取消率下降吗？如果成立，剔除最大组。")
         self.assertEqual((result.status, result.calls, result.turns), ("completed", 1, 3), result.answer)
         self.assertTrue(self.model.chat.call_args.kwargs["json_output"])
@@ -105,15 +111,15 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_entities_and_invalid_flags_cannot_reach_report(self):
         for sql in (SPEC["sql"].replace("o.order_id", "o.customer_id"),
                     SPEC["sql"].replace("order_status='canceled'", "2")):
-            result = await self.run_steps(request("compare_rate", **dict(SPEC, sql=sql)), DONE)
+            result = await self.run_steps(dict(SPEC, sql=sql), DONE)
             self.assertFalse(result.evidence)
             self.assertEqual(result.status, "failed")
-        result = await self.run_steps(COMPARE, DONE, question="比较2018年2月和3月的取消率")
+        result = await self.run_steps(SPEC, DONE, question="比较2018年2月和3月的取消率")
         self.assertFalse(result.evidence)
 
     async def test_replacement_invalidates_previous_tests(self):
-        new = request("compare_rate", **dict(SPEC, metric="取消订单比例"))
-        result = await self.run_steps(COMPARE, GROUP, new, PROBE,
+        new = request("compare_rate", sql=SPEC["sql"] + " ORDER BY entity")
+        result = await self.run_steps(SPEC, GROUP, new, PROBE,
                                       request("test_factor", sample_id=3, axis="a", hypothesis="within"),
                                       request("probe_driver", test_id=4), APPROVED)
         self.assertEqual(result.status, "completed", result.answer)
@@ -124,28 +130,28 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.data["code"] for e in self.events if e.kind == "tool.failed"], ["missing_evidence"])
 
     async def test_limits_cannot_be_bypassed_by_extra_probe(self):
-        result = await self.run_steps(COMPARE, GROUP, PROBE, limit=2)
+        result = await self.run_steps(SPEC, GROUP, PROBE, limit=2)
         self.assertEqual((result.status, result.reason, result.calls), ("stopped", "call_limit", 2))
 
     async def test_explicit_threshold_submits_but_does_not_skip_required_probe(self):
-        compare = request("compare_rate", **dict(SPEC, stop_when="major_within"))
-        result = await self.run_steps(compare, GROUP, APPROVED, question="找到主要的组内因素就停止")
+        compare = dict(SPEC, stop_when="major_within")
+        result = await self.run_steps(compare, GROUP, APPROVED, question="调查取消率，找到主要的组内因素就停止")
         self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 4))
         self.assertIn("组内变化达到主要因素判据", result.answer)
         result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED)
         self.assertEqual((result.status, result.calls), ("completed", 3))
 
     async def test_weak_factor_must_not_end_early(self):
-        compare = request("compare_rate", **dict(SPEC, stop_when="major_mix"))
+        compare = dict(SPEC, stop_when="major_mix")
         other = request("test_factor", sample_id=1, axis="b", hypothesis="mix")
-        result = await self.run_steps(compare, GROUP, DONE, other, DONE, APPROVED, question="寻找起主要作用的构成因素")
+        result = await self.run_steps(compare, GROUP, DONE, other, DONE, APPROVED, question="调查取消率，寻找起主要作用的构成因素")
         self.assertEqual(result.status, "completed", result.answer)
         self.assertIn("样本构成未达到主要因素判据", result.answer)
         self.assertIn("missing_alternative", [e.data["code"] for e in self.events if e.kind == "verification.failed"])
 
     async def test_malformed_review_is_retried_once_only_with_budget(self):
         malformed = {"content": "{}"}
-        summary = request("compare_rate", **dict(SPEC, direction="down"))
+        summary = dict(SPEC, direction="down")
         result = await self.run_steps(summary, malformed, APPROVED)
         self.assertEqual((result.status, result.turns, result.calls), ("completed", 4, 1))
         self.assertEqual(sum(e.kind == "verification.retry" for e in self.events), 1)
@@ -157,7 +163,7 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.status, result.turns), ("needs_input", 3))
 
     async def test_unsubstantiated_rejection_only_rechecks_existing_evidence(self):
-        summary = request("compare_rate", **dict(SPEC, direction="down"))
+        summary = dict(SPEC, direction="down")
         for invalid, code in [
             ({"decision": "retry", "feedback": "再查一下"}, "missing_target"),
             ({"decision": "retry", "field": "hit", "feedback": "检查状态", "evidence_id": 99}, "missing_target"),
@@ -174,18 +180,18 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(first.args[0][0], second.args[0][0])
 
     async def test_specific_rejection_needs_a_new_query_and_new_approval(self):
-        summary = request("compare_rate", **dict(SPEC, direction="down"))
+        summary = dict(SPEC, direction="down")
         reject = {"content": json.dumps({"decision": "retry", "field": "hit", "evidence_id": 1,
                                          "feedback": "请核对取消状态取值"})}
-        corrected = request("compare_rate", **dict(SPEC, direction="down", sql=SPEC["sql"].replace(
-            "order_status='canceled'", "CASE WHEN order_status='canceled' THEN 1 ELSE 0 END")))
+        corrected = request("compare_rate", sql=SPEC["sql"].replace(
+            "order_status='canceled'", "CASE WHEN order_status='canceled' THEN 1 ELSE 0 END"))
         result = await self.run_steps(summary, reject, corrected, APPROVED)
         self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 5))
         self.assertIn("[2]", result.answer)
         self.assertNotIn("[1]", result.answer)
         self.assertIn("证据 [1] 的 hit", self.model.chat.call_args_list[-2].args[0][-1]["content"])
         self.assertFalse(any(e.kind == "verification.retry" for e in self.events))
-        repeated = await self.run_steps(summary, reject, summary)
+        repeated = await self.run_steps(summary, reject, request("compare_rate", sql=SPEC["sql"]))
         self.assertEqual((repeated.status, repeated.reason), ("stopped", "repeated_batch"))
 
     def test_sample_shape_and_identity(self):

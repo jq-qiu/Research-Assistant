@@ -37,7 +37,7 @@ class CallHistory:
 
 
 async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
-                        policy: Policy, budget: Budget, history: CallHistory) -> list[Receipt] | None:
+                        policy: Policy, budget: Budget, history: CallHistory, inputs: dict) -> list[Receipt] | None:
     slots = asyncio.Semaphore(budget.max_parallel)
     referenceable = any(tool.uses_evidence for tool in registry)
     context = EvidenceContext(state.question, tuple(state.evidence))
@@ -60,7 +60,13 @@ async def execute_batch(calls: list[Call], state: State, registry: ToolRegistry,
         if tool is None or not policy.permits(tool):
             return reject("not_allowed", "工具不可用，请选择已提供的只读工具")
         try:
-            arguments = tool.parameters.model_validate_json(call.arguments)
+            if tool.model_input:
+                if tool.name not in inputs:
+                    return reject("missing_plan", "缺少已确认的任务定义，不能执行。")
+                supplied = tool.model_input.model_validate_json(call.arguments).model_dump()
+                arguments = tool.parameters.model_validate(supplied | inputs[tool.name])
+            else:
+                arguments = tool.parameters.model_validate_json(call.arguments)
         except ValidationError:
             return reject("invalid_arguments", "参数不符合工具定义，请核对字段名、类型和取值范围")
 

@@ -40,6 +40,7 @@ async def review(catalog, question, history, scope, candidate, ask):
     for (idx,), fact in zip(candidate.sources, candidate.facts, strict=True):
         facts.append({"id": idx, **{k: v for k, v in fact.items() if k != "sql" or not facts}})
     payload = {"question": question, "schema": catalog.describe(), "answer": candidate.answer,
+               "task": scope.get("inputs", {}).get("compare_rate"),
                "evidence": facts}
     prompt = AUDIT + "\n" + REPAIR.get(scope.get("review_error"), "")
     result = await ask([{"role": "system", "content": prompt},
