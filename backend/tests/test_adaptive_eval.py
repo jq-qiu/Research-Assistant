@@ -30,7 +30,7 @@ class BranchReplayTests(unittest.IsolatedAsyncioTestCase):
                 # 两份数据使用同一段模型回复，是否发起第三次查询由实际聚合结果决定。
                 task = dict(metric="每次连接断开的比例", direction="up", periods=["2025-01", "2025-02"],
                             axes=["终端类型", "网络类型"], axis_columns=["terminal", "network"],
-                            stop_when="major_mix", hit_definition="dropped=1")
+                            stop_when="major_either", hit_definition="dropped=1")
                 actions = iter([
                     request("compare_rate", sql="SELECT month AS period, session_id AS entity, dropped AS hit, "
                                 "terminal AS a, network AS b FROM connection"),
@@ -48,6 +48,7 @@ class BranchReplayTests(unittest.IsolatedAsyncioTestCase):
                 agent = Agent(model, adaptive_registry(catalog), adaptive_prompt(catalog))
                 result = await agent.run(QUESTION)
                 self.assertEqual(grade_branch(result, swap), "", result.answer)
+                self.assertEqual(result.evidence[0]["arguments"]["stop_when"], "major_mix")
                 self.assertEqual(result.calls, 3 if swap else 2)
 
 

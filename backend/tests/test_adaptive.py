@@ -134,7 +134,7 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.status, result.reason, result.calls), ("stopped", "call_limit", 2))
 
     async def test_explicit_threshold_submits_but_does_not_skip_required_probe(self):
-        compare = dict(SPEC, stop_when="major_within")
+        compare = dict(SPEC, stop_when="major_either")
         result = await self.run_steps(compare, GROUP, APPROVED, question="调查取消率，找到主要的组内因素就停止")
         self.assertEqual((result.status, result.calls, result.turns), ("completed", 2, 4))
         self.assertIn("组内变化达到主要因素判据", result.answer)

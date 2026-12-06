@@ -181,6 +181,22 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(result.status, ("failed", "needs_input"))
             self.assertEqual(result.calls, 0)
 
+    async def test_month_is_not_a_group_and_largest_is_not_a_stopping_threshold(self):
+        plan = adaptive_registry(self.catalog).planner
+        response = json.loads(PLAN["content"])
+        response["task"].update(axes=["完工月", "印刷类型"], axis_columns=["finished_month", "style"],
+                                metric="按完工月统计的返工工单占比", stop_when="major_within")
+        ask = AsyncMock(return_value=json.dumps(response))
+        scope = await plan(PRINT.question, [], {}, ask)
+        self.assertEqual(scope["inputs"]["compare_rate"]["axes"], ["印刷类型"])
+        self.assertEqual(scope["inputs"]["compare_rate"]["axis_columns"], ["style"])
+        self.assertEqual(scope["inputs"]["compare_rate"]["metric"], "返工工单占比")
+        self.assertEqual(scope["inputs"]["compare_rate"]["stop_when"], "model")
+        response["task"].update(axes=["完工月"], axis_columns=["finished_month"])
+        ask.return_value = json.dumps(response)
+        with self.assertRaises(NeedsInput):
+            await plan(PRINT.question, [], {}, ask)
+
     async def test_orders_use_business_scope_instead_of_all_rows(self):
         orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"
         items = SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10"
