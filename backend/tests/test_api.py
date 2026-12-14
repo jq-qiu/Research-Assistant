@@ -185,6 +185,15 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child["parent_id"], parent["run_id"])
         self.assertEqual(child["session_id"], parent["session_id"])
         self.assertEqual((await self.client.get(path)).json()["next_id"], child["run_id"])
+        sessions = (await self.client.get("/api/sessions")).json()
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual((sessions[0]["run_id"], sessions[0]["latest_id"], sessions[0]["rounds"]),
+                         (parent["run_id"], child["run_id"], 2))
+        turns = (await self.client.get(path + "/conversation")).json()
+        self.assertEqual([t["question"] for t in turns], ["总金额", "只看乙呢"])
+        self.assertEqual([t["events"][-1]["data"]["answer"] for t in turns],
+                         [events[-1]["data"]["answer"], tail[-1]["data"]["answer"]])
+        self.assertTrue(all(t["events"][-1]["seq"] == t["last_seq"] for t in turns))
         self.assertNotEqual(child["run_id"], parent["run_id"])
         self.assertEqual(tail[-1]["data"]["evidence"][0]["data"]["values"], {"总体": 20})
         self.assertEqual(tail[-1]["data"]["calls"], 1)
@@ -198,6 +207,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete("/api/datasets/" + first["id"])).status_code, 204)
         self.assertEqual((await self.client.get("/api/datasets/" + first["id"])).status_code, 404)
         self.assertEqual((await self.stream(path))[0], events)
+        self.assertEqual((await self.client.get("/api/runs/" + child["run_id"] + "/conversation")).json(), turns)
+        self.assertEqual([s["rounds"] for s in (await self.client.get("/api/sessions")).json()], [1, 2])
         self.assertEqual((await self.client.post(url, json=body)).status_code, 404)
         self.assertEqual(self.chat.await_count, 9)
 
@@ -248,6 +259,10 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(all_events[:len(head)], head)
         self.assertEqual(before["run_id"], after["run_id"])
         self.assertEqual(after["status"], "completed")
+        turns = (await self.client.get(path + "/conversation")).json()
+        self.assertEqual(len(turns), 1)
+        self.assertEqual([e["data"]["supplement"] for e in turns[0]["events"] if e["kind"] == "run.resuming"],
+                         ["确认是七月整体"])
 
     async def test_failed_model_needs_explicit_retry_and_keeps_budget(self):
         self.chat.side_effect = [goal(), ModelError("服务暂不可用"), RATE, DRAFT, APPROVE]
@@ -294,11 +309,15 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run["status"], "completed")
         self.assertIn("plan.revised", [e["kind"] for e in events])
         self.assertEqual(events[-1]["data"]["evidence"][-1]["data"]["mix_pp"], -4.8)
+        again = await self.client.post("/api/runs", json={"dataset": "demo", "question": demo["question"]})
+        await self.stream("/api/runs/" + again.json()["run_id"])
+        self.assertEqual([s["rounds"] for s in (await self.client.get("/api/sessions")).json()], [1, 1])
+        self.assertEqual(len((await self.client.get("/api/runs/" + run["run_id"] + "/conversation")).json()), 1)
         self.chat.assert_not_awaited()
 
     async def test_reject_unknown_ids_paths_and_cross_origin(self):
         path = "/api/runs/unknown"
-        for url in [path, path + "/events"]:
+        for url in [path, path + "/events", path + "/conversation"]:
             self.assertEqual((await self.client.get(url)).status_code, 404)
         for dataset, question in [("../../.env", "测试"), ("orders", "  ")]:
             response = await self.client.post("/api/runs", json={"dataset": dataset, "question": question})

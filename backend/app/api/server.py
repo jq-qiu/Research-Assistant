@@ -154,6 +154,10 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: 
     async def recent():
         return runs.recent()
 
+    @app.get("/api/sessions")
+    async def sessions():
+        return runs.sessions()
+
     @app.post("/api/runs", status_code=202)
     async def start(body: Submission):
         if body.dataset == "demo" and body.question != DATASETS["demo"][1]:
@@ -166,6 +170,10 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: 
             return runs.get(run_id)
         except KeyError:
             raise HTTPException(404, "找不到任务") from None
+
+    @app.get("/api/runs/{run_id}/conversation")
+    async def conversation(run_id: str):
+        return runs.conversation(await lookup(run_id))
 
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel(run_id: str):

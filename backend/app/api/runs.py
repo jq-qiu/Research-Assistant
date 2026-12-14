@@ -55,6 +55,7 @@ class RunManager:
                     run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_id TEXT
                 );
                 CREATE INDEX IF NOT EXISTS by_parent ON conversations(parent_id);
+                CREATE INDEX IF NOT EXISTS by_session ON conversations(session_id);
             """)
         for row in self.db.execute("SELECT run_id FROM runs WHERE status='running'").fetchall():
             self._boundary(row["run_id"], "run.interrupted", {}, "interrupted")
@@ -67,6 +68,35 @@ class RunManager:
 
     def recent(self) -> list[dict]:
         return [dict(row) for row in self.db.execute(_RUNS + " ORDER BY r.rowid DESC LIMIT 30")]
+
+    def sessions(self) -> list[dict]:
+        """先按会话归并再取最近 30 条。没有会话的离线演示各自独立。"""
+        return [dict(row) for row in self.db.execute("""
+            WITH grouped AS (
+                SELECT MIN(r.rowid) AS first_row, MAX(r.rowid) AS last_row, COUNT(*) AS rounds
+                FROM runs r LEFT JOIN conversations c ON c.run_id=r.run_id
+                GROUP BY COALESCE(c.session_id, r.run_id)
+                ORDER BY last_row DESC LIMIT 30
+            )
+            SELECT first.run_id, first.question, first.dataset, c.session_id, grouped.rounds,
+                   last.run_id AS latest_id, last.status
+            FROM grouped JOIN runs first ON first.rowid=first_row JOIN runs last ON last.rowid=last_row
+            LEFT JOIN conversations c ON c.run_id=first.run_id
+            ORDER BY last_row DESC
+        """)]
+
+    def conversation(self, run: dict) -> list[dict]:
+        """从任意一轮定位整段对话。快照后的新事件由各轮的 last_seq 接续。"""
+        rows = self.db.execute(_RUNS + """
+            WHERE c.session_id=? OR r.run_id=? ORDER BY r.rowid
+        """, (run["session_id"], run["run_id"]))
+        turns = []
+        for row in rows:
+            events = self.db.execute("""
+                SELECT seq, elapsed_ms, kind, data FROM events WHERE run_id=? AND seq<=? ORDER BY seq
+            """, (row["run_id"], row["last_seq"]))
+            turns.append({**row, "events": [{**event, "data": json.loads(event["data"])} for event in events]})
+        return turns
 
     def _append(self, run_id: str, kind: str, data: dict, *, turn: int = 0, elapsed_ms: int = 0,
                 status: str = "running") -> None:
