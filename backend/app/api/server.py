@@ -11,7 +11,6 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.memory.session import Session
@@ -26,6 +25,7 @@ from app.tools.data_tools import SYSTEM_PROMPT, data_registry
 from app.tools.general import GENERAL_PROMPT, general_registry
 from app.tools.tabular import load_csv
 
+from .assets import WorkbenchFiles
 from .datasets import Uploads, describe, read_upload
 from .demo import OfflineDemo
 from .runs import Conflict, RunManager
@@ -209,5 +209,5 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: 
         # 一次回放中可能包含历史暂停通知。单独通知本轮流已结束，阻止浏览器自动重连。
         yield ServerSentEvent(event="end", data=runs.get(run_id))
 
-    app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True))
+    app.mount("/", WorkbenchFiles(directory=ROOT / "frontend" / "dist", html=True))
     return app
