@@ -1,6 +1,7 @@
 """从两期样本查询派生汇总、分组和剔除复查。只向模型返回聚合结果。"""
 
 import asyncio
+from dataclasses import asdict
 import re
 from typing import Literal
 
@@ -18,7 +19,7 @@ from .catalog import Catalog, TABLES
 from .hit_condition import check_threshold
 from .order_hit import CountRule, order_count
 from .population import summary_sql, validate_sample
-from .rate_task import RateTask, check_request
+from .rate_task import FactorPath, RateTask, check_request, factor_path
 from .rates import components, matches, points, rate
 
 
@@ -152,6 +153,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
     async def compare(spec: Sample, ctx: EvidenceContext):
         probe_required = requires_probe(ctx.question, spec.probe_request)
         comparison = check_request(spec, ctx.question)
+        path = factor_path(ctx.question, spec.axes, spec.stop_when)
         if not catalog.populations:
             raise NeedsInput("没有可独立核对的分母，请先确认月度主表、月份列和对象主键。")
         population = catalog.populations.get(spec.population)
@@ -164,6 +166,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         if rule:
             fact["hit_check"] = rule.describe()
         fact["comparison"] = comparison
+        fact["factor_path"] = asdict(path)
         fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
         fact["probe_required"] = probe_required
@@ -175,8 +178,12 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         rows = totals(sample["data"])
         if not matches(sample["arguments"], rows):
             raise ToolError("变化前提不成立，停止调查。")
-        if any(e["name"] == "test_factor" and e["arguments"]["axis"] == args.axis
-               for e in ctx.evidence[args.sample_id:]):
+        tests = [e for e in ctx.evidence[args.sample_id:] if e["name"] == "test_factor"]
+        tested = {e["arguments"]["axis"] for e in tests}
+        path = FactorPath(**sample["data"]["factor_path"])
+        if reason := path.blocked(args.axis, tested, any(e["data"]["sufficient"] for e in tests)):
+            raise MissingEvidence(reason)
+        if args.axis in tested:
             raise ToolError("该维度已检验，直接使用已有结果。")
         pos = "ab".index(args.axis)
         if pos >= len(spec.axes):
@@ -192,7 +199,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         mix, within, driver = consistent(rows, fact["rows"])
         fact.update(mix=points(mix), within=points(within), leading=driver.label,
                     contribution=points(driver.contribution), comparable=driver.comparable,
-                    sufficient=sufficient(spec.stop_when, rows, mix, within))
+                    sufficient=sufficient(path.criterion(args.hypothesis), rows, mix, within))
         return Output(f"检验{spec.axes[pos]}的构成及组内变化", fact)
 
     async def probe(args: Probe, ctx: EvidenceContext):

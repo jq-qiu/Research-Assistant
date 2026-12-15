@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from pydantic import Field, ValidationError
@@ -106,6 +107,48 @@ def stopping_rule(question: str, proposed: str) -> str:
     return "model"
 
 
+@dataclass(frozen=True)
+class FactorPath:
+    order: Literal["free", "first", "both"]
+    stop: str
+
+    def criterion(self, hypothesis: str) -> str:
+        return f"major_{hypothesis}" if self.stop == "tested" else self.stop
+
+    def blocked(self, axis: str, tested: set[str], reached: bool) -> str:
+        if self.order != "free" and axis == "b" and "a" not in tested:
+            return "用户要求先检查第一个维度，请先对 a 调用 test_factor，等结果返回后再决定。"
+        if self.order == "first" and reached:
+            return "已达到用户要求的停止条件，请不要追加维度。"
+        return ""
+
+    def needs_second(self, reached: bool) -> bool:
+        return self.order == "both" or (self.stop != "model" and not reached)
+
+
+def factor_path(question: str, axes: list[str], proposed: str) -> FactorPath:
+    """识别用户指定的前置检查、必查第二步及条件分支。"""
+    text = compact(question)
+    stop = stopping_rule(text, proposed)
+    sequence = re.search(
+        r"先(?:按|查|检查|检验|看|分析|调查)(.{1,72}?)(还可(?:以)?|再|然后|接着)"
+        r"(?:按|查|检查|检验|看|分析|调查)([^，,。！？；;]+)", text)
+    if not sequence or re.search("去重|汇总|聚合", sequence[1]):
+        return FactorPath("free", stop)
+    first, transition, second = sequence.groups()
+    if len(axes) != 2 or not all(compact(name).removesuffix("类型") in clause
+                                 for name, clause in zip(axes, (first, second), strict=True)):
+        raise ToolError("请按题目指定的先后顺序列出两个候选分组。")
+    if re.search("解释不了|无法解释|不能解释|不足|未达|不够|不成立|没有解释", first):
+        if stop == "model":
+            mix, within = bool(re.search("构成|组成|结构", first)), "组内" in first
+            stop = ("major_mix" if mix else "major_within") if mix != within else "tested"
+        return FactorPath("first", stop)
+    if transition.startswith("还可") or re.search("必要时|视情况|决定是否", first):
+        return FactorPath("first", stop)
+    return FactorPath("both", "model")
+
+
 def single_choice(question: str, groups: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """明确要求任选一项时，沿用规划器的首选项，不能将备选项拼成一个分组名。"""
     for clause in re.split(r"[，,。！？；;]", compact(question)):
@@ -132,10 +175,6 @@ def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
               if column.lower() not in time_columns]
     if not groups:
         raise NeedsInput("比较月份本身不能解释两期差异，请指定一个业务分组维度。")
-    # 两个维度共享一次样本查询。漏掉备选字段后，即使首个假设失败也无法继续取证。
-    if (re.search(r"先(?:按|查|检验|看|分析).{1,60}?(?:还可(?:以)?查|必要时再(?:查|按))[^，。！？；]", compact(question))
-            and len({column.lower() for _, column in groups}) < 2):
-        raise RepairablePlan("missing_alternative")
     groups = single_choice(question, groups)
     values["axes"] = [label for label, _ in groups]
     values["axis_columns"] = [column for _, column in groups]
@@ -177,8 +216,15 @@ def rate_planner(catalog: Catalog):
         for label, column in zip(task.axes, task.axis_columns, strict=True):
             if column.lower() not in columns:
                 raise NeedsInput(f"找不到“{label}”对应的字段，请补充分组列或指定其他维度。")
-        return {"question": question, "mode": "adaptive", "comparison": comparison,
+        bound = bind_task(task, question, catalog)
+        try:
+            path = factor_path(question, bound["axes"], bound["stop_when"])
+        except ToolError as exc:
+            raise RepairablePlan("missing_alternative") from exc
+        if path.order != "free" and len({c.lower() for c in bound["axis_columns"]}) < 2:
+            raise RepairablePlan("missing_alternative")
+        return {"question": question, "mode": "adaptive", "comparison": comparison, "factor_path": asdict(path),
                 "hit_check": rule.describe() if rule else None,
-                "inputs": {"compare_rate": bind_task(task, question, catalog)}}
+                "inputs": {"compare_rate": bound}}
 
     return plan
