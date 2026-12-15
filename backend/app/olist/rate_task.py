@@ -11,9 +11,10 @@ from sqlglot import exp, parse_one
 from app.tools.base import Arguments, NeedsInput, ToolError
 from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
-from .catalog import Catalog
+from .catalog import Catalog, TABLES
 from .order_hit import order_count
-from .periods import rate_comparison
+from .periods import earlier, rate_comparison
+from .rate_memory import STATE, follow_rate
 
 
 class RateTask(Arguments):
@@ -26,6 +27,7 @@ class RateTask(Arguments):
     hit_definition: str = Field(default="", max_length=140, description="题面中的命中条件原文")
     probe_request: str = Field(default="", max_length=120, description="剔除重点组复查原文，未要求时留空")
     stop_when: Literal["model", "major_mix", "major_within", "major_either"] = "model"
+    buyer_state: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
 
 
 class Plan(Arguments):
@@ -51,7 +53,8 @@ axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算�
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
 stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 model，贡献最大不等于解释了一半。
 仅明确要求找到主要因素就停止时，构成选 major_mix、组内选 major_within、明确说任一均可才选 major_either。
-历史仅用于解析补充说明和追问，本轮明确要求优先。"""
+历史和 previous 仅用于解析追问，本轮明确要求优先。Olist 只看某个买家州时 buyer_state 填两字母大写代码。
+不支持其他额外筛选时请澄清。"""
 
 
 REPAIR = {
@@ -149,6 +152,16 @@ def factor_path(question: str, axes: list[str], proposed: str) -> FactorPath:
     return FactorPath("both", "model")
 
 
+def constraints(question: str, periods: list[str], axes: list[str], stop: str, carry: dict | None):
+    comparison = rate_comparison(periods, question)
+    if not carry:
+        return comparison, factor_path(question, axes, stop)
+    lag = carry["lag"]
+    if lag and earlier(comparison["target"], lag) != comparison["baseline"]:
+        raise ToolError("比较间隔与上一次确认的口径不一致。")
+    return {**comparison, "lag": lag}, FactorPath(**carry["path"])
+
+
 def single_choice(question: str, groups: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """明确要求任选一项时，沿用规划器的首选项，不能将备选项拼成一个分组名。"""
     for clause in re.split(r"[，,。！？；;]", compact(question)):
@@ -183,8 +196,24 @@ def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
 
 def rate_planner(catalog: Catalog):
     async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
+        inherited = follow_rate(question, previous)
+        if inherited:
+            carry = inherited.pop("carry")
+            try:
+                task = RateTask.model_validate(inherited)
+                comparison, path = constraints(question, task.periods, task.axes, task.stop_when, carry)
+                rule = order_count(catalog, task, question)
+            except (ValidationError, ToolError) as exc:
+                raise NeedsInput("无法沿用上一轮口径，请明确指标和两个比较年月。") from exc
+            if task.buyer_state and catalog.counts.keys() != TABLES.keys():
+                raise NeedsInput("这份数据未登记买家州筛选。")
+            return {"question": question, "mode": "adaptive", "comparison": comparison, "factor_path": asdict(path),
+                    "hit_check": rule.describe() if rule else None,
+                    "inputs": {"compare_rate": {**task.model_dump(), "carry": carry}}}
         payload = {"question": question, "history": history, "schema": catalog.describe(),
                    "populations": {k: v.definition for k, v in catalog.populations.items()}}
+        if "rate_task" in previous:
+            payload["previous"] = {key: previous[key] for key in ("rate_task", "comparison", "factor_path", "findings")}
         prompt = PLAN + "\n" + REPAIR.get(previous.get("plan_error"), "")
         result = await ask([{"role": "system", "content": prompt},
                             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
@@ -197,6 +226,11 @@ def rate_planner(catalog: Catalog):
         task = decision.task
         if decision.decision != "approve" or not task:
             raise InvalidPlan
+        state = STATE.search(compact(question))
+        if state and catalog.counts.keys() == TABLES.keys():
+            task.buyer_state = state[1].upper()
+        elif task.buyer_state:
+            raise RepairablePlan("request_mismatch")
         try:
             comparison = check_request(task, question)
             rule = order_count(catalog, task, question)
@@ -207,6 +241,8 @@ def rate_planner(catalog: Catalog):
         if not task.axis_columns or not task.hit_definition.strip() or not task.metric.strip():
             raise RepairablePlan("invalid_task")
         source = [compact(question), *(compact(m["content"]) for m in history if m["role"] == "user")]
+        if "rate_task" in previous and re.search("刚才|之前|上次|沿用|同口径", question):
+            source.extend(compact(previous["rate_task"][key]) for key in ("metric", "hit_definition"))
         for label in (task.metric, task.hit_definition):
             if not any(compact(label) in text for text in source):
                 raise RepairablePlan("invalid_quote")

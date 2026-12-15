@@ -1,7 +1,7 @@
 """从两期样本查询派生汇总、分组和剔除复查。只向模型返回聚合结果。"""
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import re
 from typing import Literal
 
@@ -19,7 +19,8 @@ from .catalog import Catalog, TABLES
 from .hit_condition import check_threshold
 from .order_hit import CountRule, order_count
 from .population import summary_sql, validate_sample
-from .rate_task import FactorPath, RateTask, check_request, factor_path
+from .rate_memory import STATE
+from .rate_task import FactorPath, RateTask, check_request, constraints
 from .rates import components, matches, points, rate
 
 
@@ -29,6 +30,11 @@ class SampleQuery(Arguments):
 
 class Sample(RateTask):
     sql: str = Field(min_length=1, max_length=2600, description="样本 SQL")
+
+
+class PlannedSample(Sample):
+    # 只能由本地规划器注入，模型端参数仍只有 SQL。
+    carry: dict | None = None
 
 
 class Test(Arguments):
@@ -147,18 +153,32 @@ def reconcile(driver, rows, remaining):
 
 
 def experiment_tools(catalog: Catalog, *, planned: bool = False):
+    sample_type = PlannedSample if planned else Sample
+
     async def run(sql):
         return await asyncio.to_thread(execute_sql, catalog, sql)
 
     async def compare(spec: Sample, ctx: EvidenceContext):
-        probe_required = requires_probe(ctx.question, spec.probe_request)
-        comparison = check_request(spec, ctx.question)
-        path = factor_path(ctx.question, spec.axes, spec.stop_when)
+        carry = spec.carry if planned else None
+        probe_required = carry["probe"] if carry else requires_probe(ctx.question, spec.probe_request)
+        check_request(spec, ctx.question)
+        comparison, path = constraints(ctx.question, spec.periods, spec.axes, spec.stop_when, carry)
         if not catalog.populations:
             raise NeedsInput("没有可独立核对的分母，请先确认月度主表、月份列和对象主键。")
         population = catalog.populations.get(spec.population)
         if not population:
             raise ToolError("未知的分母标识，请按分母清单和原始问题选择。没有适用的定义时请澄清。")
+        if not carry:
+            state = STATE.search("".join(ctx.question.split()))
+            if spec.buyer_state != (state[1].upper() if state else None):
+                raise ToolError("买家州筛选与用户要求不符。")
+        if spec.buyer_state:
+            if catalog.counts.keys() != TABLES.keys():
+                raise NeedsInput("这份数据未登记买家州筛选。")
+            condition = ("o.customer_id IN (SELECT customer_id FROM customers "
+                         f"WHERE customer_state='{spec.buyer_state}')")
+            population = replace(population, definition=f"{population.definition}，买家州 {spec.buyer_state}",
+                                 condition=f"({population.condition}) AND {condition}")
         rule = order_count(catalog, spec, ctx.question)
         source = sample_sql(spec, catalog, ctx.question, count_rule=rule)
         fact = await run(summary_sql(population, source, spec.periods, rule))
@@ -174,7 +194,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
 
     async def test(args: Test, ctx: EvidenceContext):
         sample = current(ctx.evidence, args.sample_id, "compare_rate")
-        spec = Sample.model_validate(sample["arguments"])
+        spec = sample_type.model_validate(sample["arguments"])
         rows = totals(sample["data"])
         if not matches(sample["arguments"], rows):
             raise ToolError("变化前提不成立，停止调查。")
@@ -212,7 +232,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         if not driver.comparable:
             raise NeedsInput("剔除重点组后至少一期没有样本，请换一个分组维度。")
         axis = Test.model_validate(test["arguments"]).axis
-        spec = Sample.model_validate(sample["arguments"])
+        spec = sample_type.model_validate(sample["arguments"])
         label = driver.label.replace("'", "''")
         fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog)})
             SELECT period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '{label}' AS 剔除组
@@ -222,7 +242,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         return Output("剔除同向贡献最大的组后独立复查", fact)
 
     return (
-        Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", Sample,
+        Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", sample_type,
              compare, uses_evidence=True, retry_on_timeout=False, model_input=SampleQuery if planned else None),
         Tool("test_factor", "从最新汇总选一个分组假设检验，分别计算样本构成、组内变化及重点组。", Test,
              test, uses_evidence=True, retry_on_timeout=False),
