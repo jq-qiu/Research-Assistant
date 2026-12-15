@@ -24,3 +24,9 @@
 ```
 
 对照旧版时另传 `--backend` 指向该版本已导出的 backend 目录。每行保存题号、题库摘要、模型、运行结果、用量、报告和评测证据，便于追查失败。
+
+## 浏览器回归
+
+从根目录运行 `backend\.venv\Scripts\python.exe -B -X utf8 evals/browser_fixture.py`。每次测试启动一份新服务，端口 18747，使用临时数据库。它仅为测试注入预设模型响应，统计、会话、缓存策略及流式事件均走真实实现。测试完成后用 Ctrl+C 结束。
+
+在 ego-browser 的专用测试标签中，以绝对文件 URL 导入 [browser_regression.mjs](../evals/browser_regression.mjs)，调用 `await checkWorkbench(page)`。脚本先缓存旧版脚本，再进入新工作台。服务端主动截断首个事件流并检查重连请求是否带有 Last-Event-ID。页面运行中刷新后依次取消、模拟模型失败、发送新问题，再刷新检查三轮顺序、折叠状态与 4.6% 的报告结果。这个用例验证的是浏览器和服务端交互，不计入真实模型通过率。
