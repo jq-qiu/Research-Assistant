@@ -46,15 +46,16 @@ def predicate(node):
     op = OPS.get(type(node))
     if op:
         if isinstance(node.right, exp.Literal) and node.right.is_number and node.left.find(exp.Column):
-            return op, Decimal(node.right.this)
+            return op, Decimal(node.right.this), node.left
         if isinstance(node.left, exp.Literal) and node.left.is_number and node.right.find(exp.Column):
-            return REVERSE[op], Decimal(node.left.this)
+            return REVERSE[op], Decimal(node.left.this), node.right
     return None
 
 
 def check_threshold(question, definition, hit):
     # 题面单独写明的边界优先，不能通过省略或更换摘录改变它。
     boundary = threshold(question) or threshold(definition)
-    if boundary and predicate(hit) != boundary:
+    actual = predicate(hit)
+    if boundary and (not actual or actual[:2] != boundary):
         op, value = boundary
         raise ToolError(f"命中条件应为 {op} {value}，请将 hit 写成直接比较或 CASE WHEN 条件 THEN 1 ELSE 0 END。")

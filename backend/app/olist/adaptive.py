@@ -43,7 +43,11 @@ axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。�
 """
 
 def adaptive_prompt(catalog: Catalog) -> str:
-    rules = METRICS if set(catalog.counts) == set(TABLES) else ""
+    rules = ""
+    if set(catalog.counts) == set(TABLES):
+        rules = METRICS + """
+商品件数和支付笔数以 orders.order_id 为实体，直接关联 order_totals，分别使用 items（件）、payments（笔）。
+请勿用子查询重命名或再次汇总计数。已签收且有商品明细的订单使用 delivered_items 分母。"""
     populations = {key: p.definition for key, p in catalog.populations.items()}
     return (PROMPT + rules + "\n分母清单 " + json.dumps(populations, ensure_ascii=False)
             + "\n快照结构 " + json.dumps(catalog.describe(), ensure_ascii=False))
@@ -84,7 +88,9 @@ def verify(scope, evidence, gaps):
         comparison = rate_comparison(args["periods"], scope["question"])
         if data.get("comparison") != comparison or scope.get("comparison", comparison) != comparison:
             raise ToolError("汇总的调查月、基准月或间隔与任务不一致。")
-        validate_sample(data["rows"], args["periods"])
+        if "hit_check" in scope and data.get("hit_check") != scope["hit_check"]:
+            raise ToolError("命中核对的字段或单位与任务不一致。")
+        validate_sample(data["rows"], args["periods"], check_hits=bool(data.get("hit_check")))
         if data["population"]["id"] != args["population"]:
             raise ToolError("分母核验和声明的统计范围不一致。")
         probe_required = requires_probe(scope["question"], args["probe_request"])

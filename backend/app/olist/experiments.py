@@ -16,6 +16,7 @@ from .agent import execute_sql
 from .amounts import amount_problem
 from .catalog import Catalog, TABLES
 from .hit_condition import check_threshold
+from .order_hit import CountRule, order_count
 from .population import summary_sql, validate_sample
 from .rate_task import RateTask, check_request
 from .rates import components, matches, points, rate
@@ -67,7 +68,7 @@ def requires_probe(question: str, quote: str = "") -> bool:
     return requested
 
 
-def sample_sql(spec: Sample, catalog: Catalog, question: str = "") -> str:
+def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule: CountRule | None = None) -> str:
     if any(not label.strip() or not label.isprintable() or len(label) > 42 or "[" in label
            for label in [spec.metric, *spec.axes]):
         raise ToolError("请提供简短的指标和分组名称。")
@@ -88,6 +89,8 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "") -> str:
             raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
                             f"{', '.join(expected)}。保留两期筛选，修正别名或维度数量后重试。")
         check_threshold(question, spec.hit_definition, tree.selects[2].unalias())
+        if count_rule:
+            count_rule.validate(tree)
         for pos, (label, item) in enumerate(zip(spec.axes, tree.selects[3:], strict=True)):
             column = item.unalias()
             fields = {c.name.lower() for c in find_all_in_scope(item, exp.Column)}
@@ -154,9 +157,12 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         population = catalog.populations.get(spec.population)
         if not population:
             raise ToolError("未知的分母标识，请按分母清单和原始问题选择。没有适用的定义时请澄清。")
-        source = sample_sql(spec, catalog, ctx.question)
-        fact = await run(summary_sql(population, source, spec.periods))
-        validate_sample(fact["rows"], spec.periods)
+        rule = order_count(catalog, spec, ctx.question)
+        source = sample_sql(spec, catalog, ctx.question, count_rule=rule)
+        fact = await run(summary_sql(population, source, spec.periods, rule))
+        validate_sample(fact["rows"], spec.periods, check_hits=bool(rule))
+        if rule:
+            fact["hit_check"] = rule.describe()
         fact["comparison"] = comparison
         fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))

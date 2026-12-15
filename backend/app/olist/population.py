@@ -53,9 +53,15 @@ def monthly_population(db, tables) -> dict[str, Population]:
                               quoted(table), quoted(month), quoted(key))}
 
 
-def summary_sql(population: Population, source: str, periods: list[str]) -> str:
+def summary_sql(population: Population, source: str, periods: list[str], count_rule=None) -> str:
     # 两期已验证为 YYYY-MM。交集按期次和原始主键计算，可识别数量相同但样本被替换的情况。
     start, end = periods
+    check = join = ""
+    if count_rule:
+        # 由可信订单汇总表重新计算每一单的命中标记，互换两笔订单的标记也能发现。
+        condition = f"COALESCE(trusted.{count_rule.field},0) {count_rule.op} {count_rule.value}"
+        check = f", COUNT(CASE WHEN trusted.order_id IS NULL OR s.hit IS NOT ({condition}) THEN 1 END) AS 命中差异数"
+        join = "LEFT JOIN order_totals trusted ON trusted.order_id=s.entity"
     return f"""WITH samples AS MATERIALIZED ({source}),
         population AS MATERIALIZED (
             SELECT {population.month} AS period, {population.entity} AS entity
@@ -68,16 +74,18 @@ def summary_sql(population: Population, source: str, periods: list[str]) -> str:
                COUNT(DISTINCT entity) AS 去重数,
                COUNT(CASE WHEN hit IN (0,1) THEN 1 END) AS 有效标记,
                (SELECT COUNT(*) FROM population p WHERE p.period=s.period) AS 应有样本数,
-               (SELECT COUNT(*) FROM matched m WHERE m.period=s.period) AS 匹配样本数
-        FROM samples s GROUP BY s.period ORDER BY s.period='{start}' DESC"""
+               (SELECT COUNT(*) FROM matched m WHERE m.period=s.period) AS 匹配样本数{check}
+        FROM samples s {join} GROUP BY s.period ORDER BY s.period='{start}' DESC"""
 
 
-def validate_sample(rows, periods):
-    if len(rows) != 2 or any(len(row) != 8 for row in rows) or [r[0] for r in rows] != periods:
+def validate_sample(rows, periods, *, check_hits=False):
+    if len(rows) != 2 or any(len(row) != 8 + check_hits for row in rows) or [r[0] for r in rows] != periods:
         raise ToolError("实际期次或分母核验列与两期要求不一致。检查筛选和日期格式，数据不足时请澄清。")
-    for period, count, hits, _, unique, valid, expected, matched in rows:
+    for period, count, hits, _, unique, valid, expected, matched, *difference in rows:
         if count != unique or count != valid or count <= 0 or type(hits) is not int or not 0 <= hits <= count:
             raise ToolError("每期每个样本必须恰好一行，实体键不能为空，命中标记必须为整数 0 或 1。请修正关联或缺值。")
         if count != expected or matched != expected:
             raise ToolError(f"{period} 分母与独立核对的对象不符，应有 {expected}，实际 {count}，匹配 {matched}。"
                             "保留未命中记录，用原始主键，检查内连接、过滤条件和统计月份。")
+        if check_hits and difference != [0]:
+            raise ToolError(f"{period} 逐单核对的命中结果不符，请按订单号关联 order_totals 并检查命中条件。")

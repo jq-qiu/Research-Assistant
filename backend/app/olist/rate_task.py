@@ -11,6 +11,7 @@ from app.tools.base import Arguments, NeedsInput, ToolError
 from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
 from .catalog import Catalog
+from .order_hit import order_count
 from .periods import rate_comparison
 
 
@@ -54,7 +55,7 @@ stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 mod
 
 REPAIR = {
     "invalid_task": "上一份计划结构不完整。请核对必填字段、枚举和 JSON 结构。",
-    "request_mismatch": "请重新核对题面中的方向、月份顺序和各分组对应的列。",
+    "request_mismatch": "请重新核对题面中的方向、月份顺序、分母范围、命中单位和各分组对应的列。",
     "invalid_quote": "指标、命中条件和剔除要求需从原文逐字摘录，不能改写。未要求剔除时留空。",
     "missing_alternative": "题面要求先查一个维度，再视结果决定是否查另一个。按顺序列出两个候选及各自来源列。",
     "ambiguous_choice": "题面要求任选一个分组。请只写选中的一个维度原名和对应来源列，不要合写多个选项。",
@@ -159,6 +160,7 @@ def rate_planner(catalog: Catalog):
             raise InvalidPlan
         try:
             comparison = check_request(task, question)
+            rule = order_count(catalog, task, question)
         except ToolError as exc:
             raise RepairablePlan("request_mismatch") from exc
         if task.population not in catalog.populations:
@@ -176,6 +178,7 @@ def rate_planner(catalog: Catalog):
             if column.lower() not in columns:
                 raise NeedsInput(f"找不到“{label}”对应的字段，请补充分组列或指定其他维度。")
         return {"question": question, "mode": "adaptive", "comparison": comparison,
+                "hit_check": rule.describe() if rule else None,
                 "inputs": {"compare_rate": bind_task(task, question, catalog)}}
 
     return plan
