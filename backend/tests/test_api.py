@@ -278,6 +278,57 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rest[-1]["data"]["turns"], 5)
         self.assertEqual(self.chat.await_count, 5)
 
+    async def test_failed_first_turn_allows_new_question_and_prevents_stale_retry(self):
+        self.chat.side_effect = [ModelError("暂不可用"), goal(), RATE, DRAFT, APPROVE]
+        path = await self.submit()
+        _, failed = await self.stream(path)
+        self.assertEqual(failed["status"], "failed")
+        body = {"question": "重新统计七月转化率"}
+        response = await self.client.post(path + "/followup", json=body)
+        self.assertEqual(response.status_code, 202)
+        child = response.json()
+        self.assertEqual(child["session_id"], failed["session_id"])
+        self.assertEqual(child["parent_id"], failed["run_id"])
+        self.assertEqual((await self.client.post(path + "/resume", json={})).status_code, 409)
+        _, done = await self.stream("/api/runs/" + child["run_id"])
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual((await self.client.post(path + "/followup", json=body)).status_code, 409)
+        self.assertEqual((await self.client.post(path + "/resume", json={})).status_code, 409)
+        turns = (await self.client.get(path + "/conversation")).json()
+        self.assertEqual([r["status"] for r in turns], ["failed", "completed"])
+        loaded = next(e for e in turns[-1]["events"] if e["kind"] == "session.loaded")
+        self.assertEqual(loaded["data"]["history_pairs"], 0)
+
+    async def test_cancelled_rounds_stay_in_order_after_restart(self):
+        started = asyncio.Event()
+
+        async def wait_for_cancel(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.chat.side_effect = wait_for_cancel
+        path = await self.submit()
+        await asyncio.wait_for(started.wait(), 8)
+        body = {"question": "七月转化率"}
+        self.assertEqual((await self.client.post(path + "/followup", json=body)).status_code, 409)
+        await self.client.post(path + "/cancel")
+        _, first = await self.stream(path)
+        self.assertEqual(first["status"], "cancelled")
+        await self.shutdown()
+        await self.connect()
+        self.chat.side_effect = [ModelError("暂不可用"), goal(), RATE, DRAFT, APPROVE]
+        second = await self.client.post(path + "/followup", json=body)
+        self.assertEqual(second.status_code, 202)
+        second_path = "/api/runs/" + second.json()["run_id"]
+        await self.stream(second_path)
+        self.assertEqual((await self.client.post(path + "/followup", json=body)).status_code, 409)
+        third = await self.client.post(second_path + "/followup", json=body)
+        self.assertEqual(third.status_code, 202)
+        await self.stream("/api/runs/" + third.json()["run_id"])
+        turns = (await self.client.get(path + "/conversation")).json()
+        self.assertEqual([r["status"] for r in turns], ["cancelled", "failed", "completed"])
+        self.assertEqual({r["session_id"] for r in turns}, {first["session_id"]})
+
     async def test_local_olist_available_only_after_import(self):
         body = {"dataset": "olist", "question": "订单支付额多少分？"}
         self.assertEqual((await self.client.post("/api/runs", json=body)).status_code, 422)

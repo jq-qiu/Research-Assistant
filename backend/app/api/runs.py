@@ -14,9 +14,9 @@ from app.runtime.events import Event
 
 _RUNS = """
     SELECT r.*, c.session_id, c.parent_id,
-           (SELECT child.run_id FROM conversations link JOIN runs child ON child.run_id=link.run_id
-            WHERE link.parent_id=r.run_id AND child.status IN ('running','needs_input','completed','interrupted')
-            LIMIT 1) AS next_id
+           (SELECT link.run_id FROM conversations link
+            WHERE link.session_id=c.session_id AND link.rowid>c.rowid
+            ORDER BY link.rowid LIMIT 1) AS next_id
     FROM runs r LEFT JOIN conversations c ON c.run_id=r.run_id
 """
 
@@ -126,9 +126,10 @@ class RunManager:
         with self.db:
             if parent_id:
                 parent = self.get(parent_id)
-                if (parent["status"] != "completed" or not agent.session
+                if (parent["status"] not in {"completed", "failed", "stopped", "cancelled", "interrupted"}
+                        or not agent.session
                         or agent.session.name != parent["session_id"] or dataset != parent["dataset"]):
-                    raise Conflict("只能在同一份数据的已完成报告上追问。")
+                    raise Conflict("请等待当前分析结束或补充说明后，在同一份数据上追问。")
                 if parent["next_id"]:
                     raise Conflict("本轮已有追问，请刷新后打开下一轮。")
             self.db.execute("INSERT INTO runs VALUES (?,?,?,'running',0)", (run_id, dataset, question))
@@ -139,8 +140,8 @@ class RunManager:
 
     def resume(self, agent: Agent, run_id: str, supplement: str) -> dict:
         run = self.get(run_id)
-        if run["parent_id"] and self.get(run["parent_id"])["next_id"] not in (None, run_id):
-            raise Conflict("已有更新的追问，无法恢复旧分支。")
+        if run["next_id"]:
+            raise Conflict("已有更新的追问，无法恢复旧任务。")
         status = run["status"]
         if status == "failed":
             last = self.db.execute("SELECT data FROM events WHERE run_id=? AND seq=?",
