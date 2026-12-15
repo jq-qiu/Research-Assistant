@@ -13,7 +13,7 @@ from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
 from .catalog import Catalog, TABLES
 from .order_hit import order_count
-from .periods import earlier, rate_comparison
+from .periods import earlier, rate_comparison, specified_periods
 from .rate_memory import STATE, follow_rate
 
 
@@ -48,6 +48,7 @@ metric 和 hit_definition 必须逐字摘录，保留不等号、数值、单位
 metric 只填指标名称，省略“按某月统计的”等时间修饰语。
 direction 按问题要验证的方向选择 up 或 down。periods 依次为基准月、调查月，计算调查月减基准月。
 “甲比乙”填写 [乙,甲]，即使甲早于乙。无方向的枚举按时间升序。同比往前12个月，环比往前1个月。population 只能从分母清单选。
+如果提供了 required_periods，必须原序照抄，不得按日期重新排序。
 axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算型分组填主要来源字段。
 按某个月份统计是比较的时间口径，绝不能把期次、月份或日期本身当成分组维度。只保留解释变化的业务字段。
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
@@ -62,6 +63,7 @@ REPAIR = {
     "request_mismatch": "请重新核对题面中的方向、月份顺序、分母范围、命中单位和各分组对应的列。",
     "invalid_quote": "指标、命中条件和剔除要求需从原文逐字摘录，不能改写。未要求剔除时留空。",
     "missing_alternative": "题面要求先查一个维度，再视结果决定是否查另一个。按顺序列出两个候选及各自来源列。",
+    "time_axis": "上次只提供了时间列。请查找题面中指定的业务分组，月份只用于筛选和比较。若缺少相应字段则指出具体字段。",
     "ambiguous_choice": "题面要求任选一个分组。请只写选中的一个维度原名和对应来源列，不要合写多个选项。",
 }
 
@@ -212,6 +214,8 @@ def rate_planner(catalog: Catalog):
                     "inputs": {"compare_rate": {**task.model_dump(), "carry": carry}}}
         payload = {"question": question, "history": history, "schema": catalog.describe(),
                    "populations": {k: v.definition for k, v in catalog.populations.items()}}
+        if periods := specified_periods(question):
+            payload["required_periods"] = periods
         if "rate_task" in previous:
             payload["previous"] = {key: previous[key] for key in ("rate_task", "comparison", "factor_path", "findings")}
         prompt = PLAN + "\n" + REPAIR.get(previous.get("plan_error"), "")
@@ -252,7 +256,12 @@ def rate_planner(catalog: Catalog):
         for label, column in zip(task.axes, task.axis_columns, strict=True):
             if column.lower() not in columns:
                 raise NeedsInput(f"找不到“{label}”对应的字段，请补充分组列或指定其他维度。")
-        bound = bind_task(task, question, catalog)
+        try:
+            bound = bind_task(task, question, catalog)
+        except NeedsInput as exc:
+            if not previous.get("plan_error") and re.search(r"按[^，,。！？；;]{1,18}(?:调查|分析|拆分|检验)", compact(question)):
+                raise RepairablePlan("time_axis") from exc
+            raise
         try:
             path = factor_path(question, bound["axes"], bound["stop_when"])
         except ToolError as exc:

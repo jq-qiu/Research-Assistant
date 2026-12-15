@@ -105,6 +105,23 @@ def rate_comparison(periods: list[str], question: str) -> dict:
     return {"baseline": base, "target": target, "lag": lag}
 
 
+def specified_periods(question: str) -> list[str] | None:
+    """只向规划器提供题面能独立确定的年月，不替它猜测缺失的年份。"""
+    months = explicit_months(question)
+    lag = relative_months(question)
+    if len(months) == 1 and lag and len(months[0]) == 7:
+        return [earlier(months[0], lag), months[0]]
+    if len(months) != 2 or not all(len(m) == 7 for m in months):
+        return None
+    for pair in (months, months[::-1]):
+        try:
+            rate_comparison(pair, question)
+        except ToolError:
+            continue
+        return pair
+    raise NeedsInput("指定的两个年月与比较要求冲突，请确认调查月和基准月。")
+
+
 def confirm_comparison(previous: dict, target: str, reason: str) -> None:
     pending = {**previous, "target": target}
     raise NeedsInput(f"{reason}。请为 {target} 指定基准，可回复“环比”“同比”“按上次间隔”或具体基准年月。",

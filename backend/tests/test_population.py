@@ -251,8 +251,26 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scope["inputs"]["compare_rate"]["stop_when"], "model")
         response["task"].update(axes=["完工月"], axis_columns=["finished_month"])
         ask.return_value = json.dumps(response)
-        with self.assertRaises(NeedsInput):
+        with self.assertRaisesRegex(RepairablePlan, "time_axis"):
             await plan(PRINT.question, [], {}, ask)
+        with self.assertRaises(NeedsInput):
+            await plan(PRINT.question, [], {"plan_error": "time_axis"}, ask)
+
+    async def test_repair_time_only_axis_before_execution(self):
+        response = json.loads(PLAN["content"])
+        response["task"].update(axes=["完工月"], axis_columns=["finished_month"])
+        model = AsyncMock()
+        model.chat.side_effect = [
+            {"content": json.dumps(response)}, PLAN, request("compare_rate", sql=SAMPLES),
+            request("test_factor", sample_id=1, axis="a", hypothesis="within"),
+            request("probe_driver", test_id=2), APPROVED,
+        ]
+        events = []
+        result = await Agent(model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog)).run(
+            PRINT.question, on_event=events.append)
+        self.assertEqual((result.status, result.calls), ("completed", 3), result.answer)
+        self.assertEqual([e.data["code"] for e in events if e.kind == "plan.retry"], ["time_axis"])
+        self.assertEqual(result.evidence[0]["arguments"]["axis_columns"], ["style"])
 
     async def test_orders_use_business_scope_instead_of_all_rows(self):
         orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"

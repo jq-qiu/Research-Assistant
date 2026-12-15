@@ -153,6 +153,15 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         agent = Agent(self.model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
         result = await agent.run("2018年2月同比取消率上升吗，按州检验")
         self.assertEqual((result.reason, result.calls), ("invalid_plan", 0))
+        for call in self.model.chat.await_args_list:
+            self.assertEqual(json.loads(call.args[0][1]["content"])["required_periods"], ["2017-02", "2018-02"])
+
+    async def test_explicit_reverse_roles_are_supplied_before_planning(self):
+        result = await self.run_steps(dict(SPEC, periods=["2018-02", "2018-01"]), APPROVED,
+                                      question="2018年1月比2018年2月取消率上升吗？")
+        self.assertEqual(result.status, "completed")
+        payload = json.loads(self.model.chat.await_args_list[0].args[0][1]["content"])
+        self.assertEqual(payload["required_periods"], ["2018-02", "2018-01"])
 
     async def test_duplicate_entities_and_invalid_flags_cannot_reach_report(self):
         for sql in (SPEC["sql"].replace("o.order_id", "o.customer_id"),
