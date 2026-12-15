@@ -81,7 +81,7 @@ def check_report(case, result, cited, rows):
         return "指标与独立题面定义不符"
     if not set(sample["axes"]) <= {AXES[case.db][i] for i in case.axes}:
         return "维度与独立题面定义不符"
-    patterns = [rf"{re.escape(normalize(sample['metric']))}变化{points(delta)}。\[{start}\]",
+    patterns = [rf"{rows[1][0]}比{rows[0][0]},{re.escape(normalize(sample['metric']))}变化{points(delta)}。\[{start}\]",
                 *stat_patterns(rows[:2], start)]
     drivers = {}
     for index in sorted(cited - {start}):

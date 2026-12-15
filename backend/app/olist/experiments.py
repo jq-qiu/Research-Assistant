@@ -148,7 +148,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
 
     async def compare(spec: Sample, ctx: EvidenceContext):
         probe_required = requires_probe(ctx.question, spec.probe_request)
-        check_request(spec, ctx.question)
+        comparison = check_request(spec, ctx.question)
         if not catalog.populations:
             raise NeedsInput("没有可独立核对的分母，请先确认月度主表、月份列和对象主键。")
         population = catalog.populations.get(spec.population)
@@ -157,6 +157,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         source = sample_sql(spec, catalog, ctx.question)
         fact = await run(summary_sql(population, source, spec.periods))
         validate_sample(fact["rows"], spec.periods)
+        fact["comparison"] = comparison
         fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
         fact["probe_required"] = probe_required
@@ -202,7 +203,8 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         label = driver.label.replace("'", "''")
         fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog)})
             SELECT period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '{label}' AS 剔除组
-            FROM samples WHERE CAST({axis} AS TEXT)<>'{label}' GROUP BY period ORDER BY period""")
+            FROM samples WHERE CAST({axis} AS TEXT)<>'{label}' GROUP BY period
+            ORDER BY period='{spec.periods[0]}' DESC""")
         reconcile(driver, rows, fact["rows"])
         return Output("剔除同向贡献最大的组后独立复查", fact)
 

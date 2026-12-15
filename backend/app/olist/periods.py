@@ -3,7 +3,7 @@
 import re
 
 from app.planner.periods import month_mentions
-from app.tools.base import NeedsInput
+from app.tools.base import NeedsInput, ToolError
 
 
 MONTH = r"^(?:[1-9][0-9]{3}-)?(?:0[1-9]|1[0-2])$"
@@ -56,6 +56,55 @@ def month_distance(target: str, baseline: str) -> int:
     return (int(target[:4]) - int(baseline[:4])) * 12 + int(target[-2:]) - int(baseline[-2:])
 
 
+def baseline_first(text: str, dates: list[re.Match]) -> bool:
+    prefix = text[:dates[0].start()]
+    middle = text[dates[0].end():dates[1].start()]
+    fixed = _FIXED.search(text)
+    return bool((fixed and fixed.start("base") == dates[0].start())
+                or re.search(r"(?:相比于?|相较于?|(?<!比)较|从|基准月为)$", prefix)
+                or re.match(r"到|至|(?:作为|为)基准|相比|相较", middle))
+
+
+def rate_comparison(periods: list[str], question: str) -> dict:
+    """自主调查允许反向比较，期次始终按计算角色排列。"""
+    if len(periods) != 2 or periods[0] == periods[1] or not all(
+            re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", p) for p in periods):
+        raise ToolError("必须指定两个不同的 YYYY-MM，先基准月再调查月。")
+    base, target = periods
+    lag = relative_months(question)
+    if lag and earlier(target, lag) != base:
+        raise ToolError(f"比较基准应为调查月之前 {lag} 个月，请核对同比或环比。")
+    months = explicit_months(question)
+    if len(months) > 2:
+        raise ToolError("只支持比较两个自然月，请明确调查月和基准月。")
+    if len(months) == 1 and not target.endswith(months[0]):
+        raise ToolError("调查月与题面不一致。")
+    if len(months) == 2:
+        text = _LAG.sub("", "".join(question.split()))
+        dates = list(re.finditer(_DATE, text))
+        first, second = months
+        if len(dates) == 2 and baseline_first(text, dates):
+            first, second = second, first
+        elif len(dates) != 2 or not (
+                re.search("比|较", text[dates[0].end():dates[1].start()])
+                or re.match("相比|相较|比", text[dates[1].end():])):
+            # 不带方向的枚举按时间先后比较，不能让模型任意调换方向。
+            if base > target:
+                raise ToolError("未指定比较方向时，请以较早月份为基准。")
+            if target.endswith(second) and base.endswith(first):
+                first, second = second, first
+        if not target.endswith(first) or not base.endswith(second):
+            raise ToolError("调查月或基准月与题面不一致，请按基准月、调查月的顺序重查。")
+        if not lag and len(first) != len(second):
+            if re.search(r"去年|上年|前年", text):
+                years = 2 if "前年" in text else 1
+                if int(target[:4]) - int(base[:4]) != years:
+                    raise ToolError("基准年份与题面不符。")
+            elif target[:4] != base[:4]:
+                raise NeedsInput("跨年比较请写明两个年月，或指定同比、环比。")
+    return {"baseline": base, "target": target, "lag": lag}
+
+
 def confirm_comparison(previous: dict, target: str, reason: str) -> None:
     pending = {**previous, "target": target}
     raise NeedsInput(f"{reason}。请为 {target} 指定基准，可回复“环比”“同比”“按上次间隔”或具体基准年月。",
@@ -84,11 +133,8 @@ def comparison_pair(question: str, mentions: list[str], target: str | None, base
     first, second = mentions
     dates = list(re.finditer(_DATE, text))
     if len(dates) == 2:
-        prefix = text[:dates[0].start()]
         middle = text[dates[0].end():dates[1].start()]
-        fixed = _FIXED.search(text)
-        if ((fixed and fixed.start("base") == dates[0].start())
-                or re.search(r"(?:相比于?|相较于?|较|从|基准月为)$", prefix) or re.match("到|至", middle)):
+        if baseline_first(text, dates):
             first, second = second, first
         elif not re.search("比|较", middle) and "比" not in text[dates[1].end():]:
             # 无明确语序时只允许唯一、可核对的角色分配。

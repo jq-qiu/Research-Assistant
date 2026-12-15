@@ -11,6 +11,7 @@ from .catalog import Catalog, TABLES
 from .experiment_review import review
 from .experiments import consistent, experiment_tools, reconcile, requires_probe, sufficient, totals
 from .population import validate_sample
+from .periods import rate_comparison
 from .rates import matches, points, rate
 from .rate_task import rate_planner
 
@@ -24,6 +25,7 @@ sql 是 SQLite SELECT，严格按顺序用别名 period（YYYY-MM 文本）、
 entity（期内唯一键）、hit（命中为 1，否则 0）、a（分组列）、可选 b（第二种分组列）。
 population 从分母清单中按题意选择，entity 直接取原始主键，不能拼接、转换类型或另行编号。
 程序将按期次逐一比对主键，未命中对象也要保留。没有匹配的分母时请澄清，禁止为通过检查修改题意。
+periods 依次是基准月和调查月，调查月减基准月。同比间隔12个月，环比1个月。
 按题意限定两期。每个统计对象每期一行，正确处理一对多和未命中记录，不按期次或分组汇总。
 单个数值门槛直接在最终 hit 列比较，或写 CASE WHEN 条件 THEN 1 ELSE 0 END，不要把边界写进 WHERE。
 axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。没有指定分组时选择有业务意义的低基数维度。
@@ -79,18 +81,22 @@ def verify(scope, evidence, gaps):
     if locked and any(args.get(key) != value for key, value in locked.items()):
         return Review("task_mismatch", feedback="证据与当前任务定义不一致，请按已确认的口径重新查询。")
     try:
+        comparison = rate_comparison(args["periods"], scope["question"])
+        if data.get("comparison") != comparison or scope.get("comparison", comparison) != comparison:
+            raise ToolError("汇总的调查月、基准月或间隔与任务不一致。")
         validate_sample(data["rows"], args["periods"])
         if data["population"]["id"] != args["population"]:
             raise ToolError("分母核验和声明的统计范围不一致。")
         probe_required = requires_probe(scope["question"], args["probe_request"])
         if data["probe_required"] != probe_required:
             raise ToolError("复查要求与当前问题不符，请按当前口径重查。")
-    except ToolError as exc:
+    except (ToolError, NeedsInput) as exc:
         return Review("invalid_sample", feedback=str(exc))
     rows = totals(data)
     delta = rate(rows[1]) - rate(rows[0])
     confirmed = matches(args, rows)
-    lines = [f"{args['metric']}变化 {points(delta)}。[{start}]", *stats(data["rows"], start)]
+    lines = [f"{comparison['target']} 比 {comparison['baseline']}，{args['metric']}变化 {points(delta)}。[{start}]",
+             *stats(data["rows"], start)]
     groups, probes = {}, set()
     reached = False
     try:

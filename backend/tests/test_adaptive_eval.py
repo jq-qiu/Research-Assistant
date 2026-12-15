@@ -64,7 +64,7 @@ class AdaptiveEvalTests(unittest.TestCase):
                  data=dict(rows=groups)),
             dict(name="probe_driver", arguments=dict(test_id=2), data=dict(columns=FIELDS, rows=rows[2:])),
         ]
-        answer = """超时率变化 +10.556 个百分点。[1]
+        answer = """2025-04 比 2025-03，超时率变化 +10.556 个百分点。[1]
 期次 2025-03 · 样本数 30 · 命中数 6 · 剔除组 无 · 比率 20% [1]
 期次 2025-04 · 样本数 36 · 命中数 11 · 剔除组 无 · 比率 30.556% [1]
 按仓库检验组内比率变化，结果为与总变化同向。[2]
@@ -76,7 +76,8 @@ class AdaptiveEvalTests(unittest.TestCase):
 贡献按先改变样本构成、再改变组内比率计算。各维度不能相加，差异不能证明因果。"""
         result = SimpleNamespace(status="completed", answer=answer, evidence=evidence)
         self.assertEqual(grade(case, result), "")
-        for old, new in [("30.556%", "99.999%"), ("趋势反转", "趋势仍成立"), ("+10.669", "-97.654"),
+        for old, new in [("2025-04 比 2025-03", "2025-03 比 2025-04"),
+                         ("30.556%", "99.999%"), ("趋势反转", "趋势仍成立"), ("+10.669", "-97.654"),
                          ("+10.556", "-10.556"), ("-0.114", "-0.111"), ("+15.556", "+5.556"),
                          ("反转。[3]", "反转。[1]"), ("组为 北仓", "组为 东仓"), ("[2]", "[3]")]:
             with self.subTest(old=old):

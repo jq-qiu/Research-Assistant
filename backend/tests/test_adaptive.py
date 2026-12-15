@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
 from app.olist.experiments import Sample, requires_probe, sample_sql
+from app.olist.rate_task import check_request
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.base import ToolError
@@ -107,6 +108,51 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.status, result.calls, result.turns), ("completed", 1, 3), result.answer)
         self.assertTrue(self.model.chat.call_args.kwargs["json_output"])
         self.assertIn("未出现预期的下降", result.answer)
+
+    async def test_reverse_comparison_orders_summary_groups_probe_and_report_by_role(self):
+        for direction, months, change, counts in [
+            ("up", ["2018-01", "2018-02"], "+25.000", [2, 0, 2, 2]),
+            ("down", ["2018-02", "2018-01"], "-25.000", [2, 2, 2, 0]),
+        ]:
+            base, target = months
+            question = f"{target}比{base}的取消率，按州检验，剔除重点组复查"
+            result = await self.run_steps(dict(SPEC, periods=months, direction=direction),
+                                          GROUP, PROBE, DONE, APPROVED, question=question)
+            self.assertEqual(result.status, "completed", result.answer)
+            self.assertIn(f"{target} 比 {base}，取消率变化 {change}", result.answer)
+            summary, groups, probe = (e["data"] for e in result.evidence)
+            self.assertEqual(summary["comparison"], {"baseline": base, "target": target, "lag": None})
+            self.assertEqual(groups["rows"][0][1:], counts)
+            for data in (summary, probe):
+                self.assertEqual([r[0] for r in data["rows"]], months)
+            self.assertIn("剔除 O'B 后趋势反转", result.answer)
+            summary["comparison"]["target"] = base
+            self.assertFalse(verify({"question": question}, result.evidence, set()).answer)
+
+    def test_month_roles_and_relative_offsets(self):
+        for question, base, target in [
+            ("2018年6月比2018年7月", "2018-07", "2018-06"),
+            ("与2018年7月相比，2018年6月", "2018-07", "2018-06"),
+            ("从2018年7月到2018年6月", "2018-07", "2018-06"),
+            ("比较2018年7月和6月", "2018-06", "2018-07"),
+            ("2018年7月同比", "2017-07", "2018-07"),
+            ("2018年1月环比", "2017-12", "2018-01"),
+        ]:
+            with self.subTest(question=question):
+                check_request(Sample(**dict(SPEC, periods=[base, target])), question)
+                with self.assertRaises(ToolError):
+                    check_request(Sample(**dict(SPEC, periods=[target, base])), question)
+        for question in ("2018年2月同比", "2018年3月环比", "2018年1月和2月和3月"):
+            with self.subTest(question=question), self.assertRaises(ToolError):
+                check_request(Sample(**SPEC), question)
+
+    async def test_wrong_year_over_year_plan_cannot_run_sql(self):
+        task = dict(SPEC, axis_columns=["customer_state", "customer_id"], hit_definition="取消率")
+        del task["sql"]
+        self.model.chat.return_value = {"content": json.dumps({"decision": "approve", "task": task})}
+        agent = Agent(self.model, adaptive_registry(self.catalog), adaptive_prompt(self.catalog))
+        result = await agent.run("2018年2月同比取消率上升吗，按州检验")
+        self.assertEqual((result.reason, result.calls), ("invalid_plan", 0))
 
     async def test_duplicate_entities_and_invalid_flags_cannot_reach_report(self):
         for sql in (SPEC["sql"].replace("o.order_id", "o.customer_id"),

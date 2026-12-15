@@ -69,7 +69,7 @@ def summary_sql(population: Population, source: str, periods: list[str]) -> str:
                COUNT(CASE WHEN hit IN (0,1) THEN 1 END) AS 有效标记,
                (SELECT COUNT(*) FROM population p WHERE p.period=s.period) AS 应有样本数,
                (SELECT COUNT(*) FROM matched m WHERE m.period=s.period) AS 匹配样本数
-        FROM samples s GROUP BY s.period ORDER BY s.period"""
+        FROM samples s GROUP BY s.period ORDER BY s.period='{start}' DESC"""
 
 
 def validate_sample(rows, periods):

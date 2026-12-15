@@ -11,13 +11,13 @@ from app.tools.base import Arguments, NeedsInput, ToolError
 from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
 from .catalog import Catalog
-from .periods import explicit_months
+from .periods import rate_comparison
 
 
 class RateTask(Arguments):
     metric: str = Field(min_length=1, max_length=42)
     direction: Literal["up", "down"]
-    periods: list[str] = Field(min_length=2, max_length=2, description="两个 YYYY-MM，时间升序")
+    periods: list[str] = Field(min_length=2, max_length=2, description="两个 YYYY-MM，依次为基准月、调查月")
     population: str = Field(default="all", min_length=1, max_length=64, description="题目指定的分母标识")
     axes: list[str] = Field(min_length=1, max_length=2, description="分组 a、b 的中文名称")
     axis_columns: list[str] = Field(default_factory=list, max_length=2, description="各维度直接使用的原始列名")
@@ -42,7 +42,8 @@ PLAN = """只读取题面和给定表结构，制定一份两期比率任务。�
 "hit_definition":"原问题中连续的命中条件短语","probe_request":"","stop_when":"model"}}。
 metric 和 hit_definition 必须逐字摘录，保留不等号、数值、单位和边界；命中条件隐含于指标时可重复指标短语。
 metric 只填指标名称，省略“按某月统计的”等时间修饰语。
-direction 按问题要验证的方向选择 up 或 down，时间按从早到晚排列。population 只能从分母清单选。
+direction 按问题要验证的方向选择 up 或 down。periods 依次为基准月、调查月，计算调查月减基准月。
+“甲比乙”填写 [乙,甲]，即使甲早于乙。无方向的枚举按时间升序。同比往前12个月，环比往前1个月。population 只能从分母清单选。
 axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算型分组填主要来源字段。
 按某个月份统计是比较的时间口径，绝不能把期次、月份或日期本身当成分组维度。只保留解释变化的业务字段。
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
@@ -64,14 +65,8 @@ def compact(text):
     return "".join(text.split())
 
 
-def check_request(task: RateTask, question: str) -> None:
-    if (task.periods[0] >= task.periods[1] or not all(
-            re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", period) for period in task.periods)):
-        raise ToolError("必须指定两个不同的 YYYY-MM，按时间先后排列。")
-    months = explicit_months(question)
-    if len(months) == 2 and not any(
-            all(p.endswith(m) for p, m in zip(task.periods, pair, strict=True)) for pair in (months, months[::-1])):
-        raise ToolError("样本月份与题面不一致，请按实际指定的两期重查。")
+def check_request(task: RateTask, question: str) -> dict:
+    comparison = rate_comparison(task.periods, question)
     # 仅在方向明确且单一时拦截相反的声明，不把混合方向的探索性问题当作单一方向。
     directions = {direction for direction, pattern in (("up", "上升|升高|上涨"), ("down", "下降|降低|下跌"))
                   if re.search(pattern, question)}
@@ -79,6 +74,7 @@ def check_request(task: RateTask, question: str) -> None:
         raise ToolError("调查方向与用户问题不一致，请保留题目希望验证的方向。")
     if task.axis_columns and len(task.axes) != len(task.axis_columns):
         raise ToolError("每个分组必须有一个对应的来源字段。")
+    return comparison
 
 
 def columns_in(catalog: Catalog) -> set[str]:
@@ -162,7 +158,7 @@ def rate_planner(catalog: Catalog):
         if decision.decision != "approve" or not task:
             raise InvalidPlan
         try:
-            check_request(task, question)
+            comparison = check_request(task, question)
         except ToolError as exc:
             raise RepairablePlan("request_mismatch") from exc
         if task.population not in catalog.populations:
@@ -179,6 +175,7 @@ def rate_planner(catalog: Catalog):
         for label, column in zip(task.axes, task.axis_columns, strict=True):
             if column.lower() not in columns:
                 raise NeedsInput(f"找不到“{label}”对应的字段，请补充分组列或指定其他维度。")
-        return {"question": question, "mode": "adaptive", "inputs": {"compare_rate": bind_task(task, question, catalog)}}
+        return {"question": question, "mode": "adaptive", "comparison": comparison,
+                "inputs": {"compare_rate": bind_task(task, question, catalog)}}
 
     return plan
