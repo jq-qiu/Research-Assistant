@@ -190,7 +190,11 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
         fact["probe_required"] = probe_required
-        return Output(f"核实{spec.metric}的变化方向", fact)
+        fact["metric"] = spec.metric
+        fact["hit_definition"] = spec.hit_definition
+        delta = rate(fact["rows"][1]) - rate(fact["rows"][0])
+        next_step = "继续检验分组" if fact["confirmed"] else "未出现预期变化，停止归因"
+        return Output(f"{comparison['target']} 比 {comparison['baseline']}，{spec.metric}变化 {points(delta)}。{next_step}。", fact)
 
     async def test(args: Test, ctx: EvidenceContext):
         sample = current(ctx.evidence, args.sample_id, "compare_rate")
@@ -220,7 +224,10 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         fact.update(mix=points(mix), within=points(within), leading=driver.label,
                     contribution=points(driver.contribution), comparable=driver.comparable,
                     sufficient=sufficient(path.criterion(args.hypothesis), rows, mix, within))
-        return Output(f"检验{spec.axes[pos]}的构成及组内变化", fact)
+        progress = f"按{spec.axes[pos]}检验，构成贡献 {points(mix)}，组内变化贡献 {points(within)}。"
+        if fact["sufficient"]:
+            progress += "已达到本次主要因素判据。"
+        return Output(progress, fact)
 
     async def probe(args: Probe, ctx: EvidenceContext):
         test = current(ctx.evidence, args.test_id, "test_factor")
@@ -239,7 +246,9 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
             FROM samples WHERE CAST({axis} AS TEXT)<>'{label}' GROUP BY period
             ORDER BY period='{spec.periods[0]}' DESC""")
         reconcile(driver, rows, fact["rows"])
-        return Output("剔除同向贡献最大的组后独立复查", fact)
+        delta = rate(fact["rows"][1]) - rate(fact["rows"][0])
+        trend = "持平" if not delta else "仍成立" if delta * (rate(rows[1])-rate(rows[0])) > 0 else "反转"
+        return Output(f"剔除 {driver.label} 后变化 {points(delta)}，趋势{trend}。", fact)
 
     return (
         Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", sample_type,

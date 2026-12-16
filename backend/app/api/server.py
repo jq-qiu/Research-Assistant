@@ -16,8 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.memory.session import Session
 from app.models.client import ModelClient
 from app.olist.agent import PROMPT as OLIST_PROMPT, olist_registry
+from app.olist.adaptive import adaptive_prompt, adaptive_registry
 from app.olist.catalog import DATABASE, load_catalog
-from app.olist.questions import INVESTIGATIONS, QUESTIONS
+from app.olist.questions import INVESTIGATIONS, QUESTIONS, RATE_QUESTIONS
 from app.olist.sales import EXAMPLE
 from app.runtime.agent import Agent
 from app.tools.analysis import load_table
@@ -96,11 +97,15 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: 
         if dataset == "demo":
             registry = data_registry(load_table(sample_path(dataset)), semantic_review=False)
             return Agent(OfflineDemo(), registry, SYSTEM_PROMPT, checkpoint_dir=checkpoints)
-        if dataset == "olist":
+        if dataset in {"olist", "olist-rates"}:
             try:
-                registry, prompt = olist_registry(load_catalog(olist_path)), OLIST_PROMPT
+                catalog = load_catalog(olist_path)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
+            if dataset == "olist-rates":
+                registry, prompt = adaptive_registry(catalog), adaptive_prompt(catalog)
+            else:
+                registry, prompt = olist_registry(catalog), OLIST_PROMPT
         elif dataset == "segments":
             registry, prompt = data_registry(load_table(sample_path(dataset))), SYSTEM_PROMPT
         else:
@@ -133,6 +138,11 @@ def create_app(directory: Path = ROOT / ".insightagent" / "web", *, olist_path: 
                 samples.append({"id": "olist", "file": "Olist · 数据字典", "name": "Olist 电商多表",
                                 "question": EXAMPLE,
                                 "questions": [("自主调查销售降幅", EXAMPLE), *INVESTIGATIONS, *QUESTIONS.values()],
+                                "tables": catalog.describe(), "version": catalog.version})
+                samples.append({"id": "olist-rates", "file": "Olist · 数据字典", "name": "Olist 两期比率调查",
+                                "question": RATE_QUESTIONS[0][1], "questions": RATE_QUESTIONS,
+                                "intro": "比较两个自然月的订单占比，按指定分组调查，按需剔除重点组复查。"
+                                         "支持原会话继续修改月份和买家州。自定义指标仍属实验功能。",
                                 "tables": catalog.describe(), "version": catalog.version})
         return samples + uploads.recent()
 

@@ -348,6 +348,38 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("支付分 340", events[-1]["data"]["answer"])
         self.assertEqual(events[-1]["data"]["evidence"][0]["data"]["sql"], TOTAL)
 
+    async def test_adaptive_olist_session_uses_verified_results_and_replays_followup(self):
+        from tests.test_olist import SAMPLE
+        from tests.test_rate_memory import FIRST, PLAN, SQL
+
+        body = {"dataset": "olist-rates", "question": FIRST}
+        self.assertEqual((await self.client.post("/api/runs", json=body)).status_code, 422)
+        fixture(self.directory / "olist.sqlite3",
+                orders=SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,",
+                order_items=SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10")
+        datasets = (await self.client.get("/api/datasets")).json()
+        self.assertIn("多件", next(t for t in datasets if t["id"] == "olist-rates")["question"])
+        self.chat.side_effect = [PLAN, request("compare_rate", sql=SQL), APPROVED,
+                                 request("compare_rate", sql=SQL), APPROVED]
+        start = await self.client.post("/api/runs", json=body)
+        path = "/api/runs/" + start.json()["run_id"]
+        events, parent = await self.stream(path)
+        self.assertEqual(parent["status"], "completed")
+        progress = next(e["data"]["summary"] for e in events if e["kind"] == "tool.succeeded")
+        self.assertIn("-100.000 个百分点", progress)
+        self.assertIn("停止", progress)
+        summary = events[-1]["data"]["evidence"][0]["data"]
+        self.assertEqual(summary["hit_check"]["field"], "order_totals.items")
+        self.assertEqual(summary["hit_definition"], "商品件数大于1件")
+        await self.shutdown()
+        await self.connect()
+        child = (await self.client.post(path + "/followup", json={"question": "同口径再算一次"})).json()
+        self.assertEqual((child["dataset"], child["session_id"]), ("olist-rates", parent["session_id"]))
+        tail, done = await self.stream("/api/runs/" + child["run_id"])
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(tail[-1]["data"]["answer"], events[-1]["data"]["answer"])
+        self.assertEqual(tail[-1]["data"]["calls"], 1)
+
     async def test_offline_demo_uses_fixed_question_and_real_tools(self):
         self.assertEqual((await self.client.get("/")).status_code, 200)
         samples = (await self.client.get("/api/datasets")).json()
