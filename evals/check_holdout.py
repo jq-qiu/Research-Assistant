@@ -72,12 +72,17 @@ async def run(args):
                 cat = catalogs[case.db]
                 session = Session(case.session, cat.version, folder / "history.db") if case.session else None
                 agent = Agent(model, adaptive_registry(cat), adaptive_prompt(cat), session=session)
-                result = await agent.run(case.question)
+                events = []
+                result = await agent.run(case.question, on_event=events.append)
                 verdict = score(case, result)
                 scores[verdict] += 1
                 record = dict(key=case.key, batch=digest, model=model.chat_model, verdict=verdict,
                               status=result.status, reason=result.reason, tokens=result.usage.total_tokens,
                               turns=result.turns, calls=result.calls, answer=result.answer,
+                              plan_retries=[e.data["code"] for e in events if e.kind == "plan.retry"],
+                              tool_errors=[{"code": e.data["code"], "summary": e.data["summary"]}
+                                           for e in events if e.kind == "tool.failed"],
+                              rejected=[e.data["code"] for e in events if e.kind == "verification.failed"],
                               evidence=[{"name": e["name"], "arguments": e["arguments"], "rows": e["data"]["rows"]}
                                         for e in result.evidence])
                 print(json.dumps(record, ensure_ascii=False), file=out, flush=True)
