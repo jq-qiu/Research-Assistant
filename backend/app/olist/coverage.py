@@ -85,7 +85,7 @@ def empty_month(rows: list, population: str) -> str:
 
 def assess(mode: str, rows: list) -> Check:
     """在月份、样本和金额校验通过后调用。复购与留存有各自的观察期。"""
-    if mode not in ORDER_MODES:
+    if mode not in ORDER_MODES and mode != "ratio":
         return Check()
     sales = mode == "decline"
     expected = [monthrange(int(r[0][:4]), int(r[0][5:]))[1] for r in rows]

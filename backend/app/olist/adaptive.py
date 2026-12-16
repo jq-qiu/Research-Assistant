@@ -8,6 +8,7 @@ from app.tools.base import NeedsInput, Tool, ToolError
 from app.tools.registry import Review, ToolRegistry
 
 from .agent import Clarification, METRICS
+from . import coverage
 from .catalog import Catalog, TABLES
 from .experiment_review import review
 from .experiments import consistent, experiment_tools, reconcile, requires_probe, sufficient, totals
@@ -29,6 +30,7 @@ sql 是 SQLite SELECT，严格按顺序用别名 period（YYYY-MM 文本）、
 entity（期内唯一键）、hit（命中为 1，否则 0）、a（分组列）、可选 b（第二种分组列）。
 population 从分母清单中按题意选择，entity 直接取原始主键，不能拼接、转换类型或另行编号。
 程序将按期次逐一比对主键，未命中对象也要保留。没有匹配的分母时请澄清，禁止为通过检查修改题意。
+window_check.blocked 为 true 时，比较窗口会影响结论，直接结束本轮，不能继续分组归因。
 periods 依次是基准月和调查月，调查月减基准月。同比间隔12个月，环比1个月。
 按题意限定两期。每个统计对象每期一行，正确处理一对多和未命中记录，不按期次或分组汇总。
 单个数值门槛直接在最终 hit 列比较，或写 CASE WHEN 条件 THEN 1 ELSE 0 END，不要把边界写进 WHERE。
@@ -69,7 +71,7 @@ def submit_when(scope, evidence):
     last = evidence[-1]
     if last["name"] == "compare_rate":
         # 变化前提不成立时，直接审查两期统计，避免模型把实际结论作为澄清问题交付。
-        return not last["data"]["confirmed"]
+        return not last["data"]["confirmed"] or last["data"].get("window_check", {}).get("blocked", False)
     if last["name"] == "probe_driver":
         # 单维度且剔除已复算完毕时，继续询问模型是否结束会挤占审查与纠错预算。
         test = evidence[last["arguments"]["test_id"]-1]
@@ -103,6 +105,16 @@ def verify(scope, evidence, gaps):
         if "hit_check" in scope and data.get("hit_check") != scope["hit_check"]:
             raise ToolError("命中核对的字段或单位与任务不一致。")
         validate_sample(data["rows"], args["periods"], check_hits=bool(data.get("hit_check")))
+        window = data.get("window_check")
+        if data.get("hit_check") and not window:
+            raise ToolError("缺少订单样本的日期窗口核对。")
+        if window:
+            if ([r[:3] for r in window["rows"]] != [r[:3] for r in data["rows"]]
+                    or any(len(r) != 11 for r in window["rows"])):
+                raise ToolError("日期窗口核对的样本数或命中数与汇总不一致。")
+            check = coverage.assess("ratio", window["rows"])
+            if window["blocked"] != check.blocked or tuple(window["lines"]) != check.lines:
+                raise ToolError("日期覆盖判断与实际窗口统计不一致。")
         if data["population"]["id"] != args["population"]:
             raise ToolError("分母核验和声明的统计范围不一致。")
         probe_required = carry["probe"] if carry else requires_probe(scope["question"], args["probe_request"])
@@ -115,6 +127,10 @@ def verify(scope, evidence, gaps):
     confirmed = matches(args, rows)
     lines = [f"{comparison['target']} 比 {comparison['baseline']}，{args['metric']}变化 {points(delta)}。[{start}]",
              *stats(data["rows"], start)]
+    if window:
+        lines.extend(["", *check.lines])
+        if check.blocked:
+            return Review("window_sensitive", "\n".join(lines), facts=(data,), sources=((start,),))
     groups, probes = {}, set()
     reached = False
     try:

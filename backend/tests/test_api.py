@@ -355,7 +355,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         body = {"dataset": "olist-rates", "question": FIRST}
         self.assertEqual((await self.client.post("/api/runs", json=body)).status_code, 422)
         fixture(self.directory / "olist.sqlite3",
-                orders=SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,",
+                orders=SAMPLE["orders"] + "\nc,x,delivered,2018-08-02,,",
                 order_items=SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10")
         datasets = (await self.client.get("/api/datasets")).json()
         self.assertIn("多件", next(t for t in datasets if t["id"] == "olist-rates")["question"])

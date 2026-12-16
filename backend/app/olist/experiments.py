@@ -14,6 +14,7 @@ from app.planner.drivers import leading_group
 from app.tools.base import Arguments, EvidenceContext, MissingEvidence, NeedsInput, Output, Tool, ToolError
 
 from .agent import execute_sql
+from . import coverage
 from .amounts import amount_problem
 from .catalog import Catalog, TABLES
 from .hit_condition import check_threshold
@@ -192,14 +193,26 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         fact["probe_required"] = probe_required
         fact["metric"] = spec.metric
         fact["hit_definition"] = spec.hit_definition
+        if rule:
+            # 从原始订单日期取得覆盖信息，样本与命中仍使用已逐单核对的本轮查询。
+            dated = f"""SELECT s.period AS m, s.hit, CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d
+                        FROM ({source}) s JOIN orders o ON o.order_id=s.entity"""
+            window = await run(coverage.summary_sql(
+                {"mode": "ratio", "target": spec.periods[1], "baseline": spec.periods[0]}, dated))
+            check = coverage.assess("ratio", window["rows"])
+            fact["window_check"] = {**window, **asdict(check)}
         delta = rate(fact["rows"][1]) - rate(fact["rows"][0])
         next_step = "继续检验分组" if fact["confirmed"] else "未出现预期变化，停止归因"
+        if fact.get("window_check", {}).get("blocked"):
+            next_step = "比较窗口影响结论，暂停整月归因"
         return Output(f"{comparison['target']} 比 {comparison['baseline']}，{spec.metric}变化 {points(delta)}。{next_step}。", fact)
 
     async def test(args: Test, ctx: EvidenceContext):
         sample = current(ctx.evidence, args.sample_id, "compare_rate")
         spec = sample_type.model_validate(sample["arguments"])
         rows = totals(sample["data"])
+        if sample["data"].get("window_check", {}).get("blocked"):
+            raise ToolError("比较窗口影响结论，暂停整月归因。请先核实数据截止时间。")
         if not matches(sample["arguments"], rows):
             raise ToolError("变化前提不成立，停止调查。")
         tests = [e for e in ctx.evidence[args.sample_id:] if e["name"] == "test_factor"]

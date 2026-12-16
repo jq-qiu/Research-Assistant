@@ -18,7 +18,9 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
     tests = [{"axis": e["arguments"]["axis"], "hypothesis": e["arguments"]["hypothesis"],
               "sufficient": e["data"]["sufficient"]} for e in evidence[pos+1:] if e["name"] == "test_factor"]
     return {"rate_task": task, "comparison": data["comparison"], "factor_path": data["factor_path"],
-            "probe_required": data["probe_required"], "findings": {"confirmed": data["confirmed"], "tests": tests}}
+            "probe_required": data["probe_required"],
+            "findings": {"confirmed": data["confirmed"], "tests": tests,
+                         "window_sensitive": data.get("window_check", {}).get("blocked", False)}}
 
 
 def follow_rate(question: str, previous: dict) -> dict | None:
