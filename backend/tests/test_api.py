@@ -380,6 +380,33 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tail[-1]["data"]["answer"], events[-1]["data"]["answer"])
         self.assertEqual(tail[-1]["data"]["calls"], 1)
 
+    async def test_adaptive_state_code_reply_uses_the_same_run_and_keeps_probe_choice(self):
+        from tests.test_olist import SAMPLE
+        from tests.test_rate_memory import FIRST, PLAN, SQL, STATE_SQL
+
+        fixture(self.directory / "olist.sqlite3",
+                orders=SAMPLE["orders"] + "\nc,x,delivered,2018-08-02,,",
+                order_items=SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10")
+        self.chat.side_effect = [PLAN, request("compare_rate", sql=SQL), APPROVED,
+                                 request("compare_rate", sql=STATE_SQL), APPROVED]
+        start = await self.client.post("/api/runs", json={"dataset": "olist-rates", "question": FIRST})
+        path = "/api/runs/" + start.json()["run_id"]
+        await self.stream(path)
+        follow = await self.client.post(path + "/followup", json={"question": "只看广东，不用复查"})
+        child = follow.json()
+        child_path = "/api/runs/" + child["run_id"]
+        _, pending = await self.stream(child_path)
+        self.assertEqual(pending["status"], "needs_input")
+        self.assertEqual(self.chat.await_count, 3)
+        response = await self.client.post(child_path + "/resume", json={"supplement": "SP"})
+        self.assertEqual(response.status_code, 202)
+        events, done = await self.stream(child_path)
+        self.assertEqual((done["run_id"], done["status"]), (child["run_id"], "completed"))
+        sample = events[-1]["data"]["evidence"][0]["data"]
+        self.assertIn("买家州 SP", sample["population"]["definition"])
+        self.assertFalse(sample["probe_required"])
+        self.assertEqual(self.chat.await_count, 5)
+
     async def test_offline_demo_uses_fixed_question_and_real_tools(self):
         self.assertEqual((await self.client.get("/")).status_code, 200)
         samples = (await self.client.get("/api/datasets")).json()

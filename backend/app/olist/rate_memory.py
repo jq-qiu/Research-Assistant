@@ -33,16 +33,22 @@ def follow_rate(question: str, previous: dict) -> dict | None:
     probe = previous["probe_required"]
     temporal = []
     changes = {}
+    pending_state = previous.get("pending_buyer_state", False)
     # 先完整识别各项修改。包含无法识别的要求时整句交回规划，不返回已识别的一部分。
     for clause in re.split(r"[，,。；;]+", text):
         clause = clause.removesuffix("呢")
         change = None
-        if match := STATE.fullmatch(clause):
+        match = STATE.fullmatch(clause)
+        code = re.fullmatch(r"([A-Za-z]{2})(?:州)?", clause) if pending_state else None
+        if match or code:
+            match = match or code
             change = "buyer_state", match[1].upper()
+            pending_state = False
         elif RESET.fullmatch(clause):
             change = "buyer_state", None
+            pending_state = False
         elif re.fullmatch(r"(?:只看|仅看|仅限).{1,12}", clause):
-            raise NeedsInput("请提供两字母买家州代码，例如 SP。当前调查不能确认其他地区筛选。")
+            pending_state = True
         elif direction := re.fullmatch(r"(?:改查|改成|改为|换成|看)(上升|下降)", clause):
             change = "direction", "up" if direction[1] == "上升" else "down"
         elif clause in {"不用复查", "不要复查", "不剔除重点组", "去掉重点组复查", "剔除重点组复查"}:
@@ -88,11 +94,20 @@ def follow_rate(question: str, previous: dict) -> dict | None:
     if len(base) == 2:
         base = earlier(target, (int(target[-2:]) - int(base)) % 12 or 12)
     task["periods"] = [base, target]
-    if pending:
-        # 等待基准澄清时保留本轮其他条件，成功取证前不写回会话记忆。
-        raise NeedsInput(clarification or f"请为 {pending['target']} 提供同比、环比或基准年月。",
-                         resume_scope={**previous, "rate_task": task, "comparison": comparison,
-                                       "probe_required": probe, "pending_rate": pending})
+    if pending or pending_state:
+        # 等待字段澄清时保留本轮其他条件，已确认的字段不再重复追问。
+        saved = {**previous, "rate_task": task, "comparison": comparison, "probe_required": probe}
+        for key, value in (("pending_rate", pending), ("pending_buyer_state", pending_state)):
+            if value:
+                saved[key] = value
+            else:
+                saved.pop(key, None)
+        questions = []
+        if pending:
+            questions.append(clarification or f"请为 {pending['target']} 提供同比、环比或基准年月。")
+        if pending_state:
+            questions.append("请提供两字母买家州代码，例如 SP，也可取消地区筛选。")
+        raise NeedsInput(" ".join(questions), resume_scope=saved)
     # 仅从上一轮已通过核验的结构化状态继承。当前轮的 SQL 和证据从头计算。
     task["carry"] = {"lag": lag, "path": previous["factor_path"], "probe": probe}
     task["probe_request"] = ""

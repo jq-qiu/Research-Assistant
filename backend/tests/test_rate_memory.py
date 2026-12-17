@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -207,3 +208,53 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(memory["rate_task"]["buyer_state"], "SP")
         self.assertFalse(memory["probe_required"])
         self.assertEqual([row[1:3] for row in done.evidence[0]["data"]["rows"]], [[1, 0], [1, 0]])
+
+    async def test_state_code_reply_resolves_only_a_pending_state_and_keeps_other_changes(self):
+        await self.start()
+        memory = self.session.read(1)[2]
+        memory["comparison"]["lag"] = None
+        before = deepcopy(memory)
+        with self.assertRaises(NeedsInput) as pending:
+            await self.registry.planner("那9月呢，只看广东，不用复查", [], memory, AsyncMock())
+        scope = pending.exception.resume_scope
+        self.assertTrue(scope["pending_buyer_state"])
+        self.assertIn("pending_rate", scope)
+        with self.assertRaises(NeedsInput) as cancelled:
+            await self.registry.planner("取消地区筛选", [], scope, AsyncMock())
+        self.assertNotIn("pending_buyer_state", cancelled.exception.resume_scope)
+        self.assertIsNone(cancelled.exception.resume_scope["rate_task"]["buyer_state"])
+        with self.assertRaises(NeedsInput) as partly_resolved:
+            await self.registry.planner("环比", [], scope, AsyncMock())
+        remaining = partly_resolved.exception.resume_scope
+        self.assertNotIn("pending_rate", remaining)
+        self.assertTrue(remaining["pending_buyer_state"])
+        ask = AsyncMock()
+        result = await self.registry.planner("sp", [], remaining, ask)
+        task = result["inputs"]["compare_rate"]
+        self.assertEqual(task["periods"], ["2018-08", "2018-09"])
+        self.assertEqual(task["buyer_state"], "SP")
+        self.assertFalse(task["carry"]["probe"])
+        ask.assert_not_awaited()
+        labelled = await self.registry.planner("SP州", [], remaining, AsyncMock())
+        self.assertEqual(labelled["inputs"]["compare_rate"], task)
+        both = await self.registry.planner("环比，SP", [], scope, AsyncMock())
+        self.assertEqual(both["inputs"]["compare_rate"], task)
+        self.assertIsNone(follow_rate("SP", memory))
+        self.assertEqual(memory, before)
+
+    async def test_state_clarification_resumes_from_checkpoint_without_losing_probe_choice(self):
+        self.agent = replace(self.agent, checkpoint_dir=self.session.path.parent / "state-checkpoints")
+        await self.start()
+        before = self.session.read(4)
+        self.model.chat.side_effect = []
+        pending = await self.agent.run("只看广东，不用复查")
+        self.assertEqual((pending.status, pending.calls), ("needs_input", 0), pending.answer)
+        self.assertEqual(self.session.read(4), before)
+        self.model.chat.side_effect = [request("compare_rate", sql=STATE_SQL), APPROVED]
+        done = await self.agent.run("SP", resume_id=pending.run_id)
+        self.assertEqual((done.status, done.calls), ("completed", 1), done.answer)
+        self.assertEqual(done.run_id, pending.run_id)
+        saved = self.session.read(4)[2]
+        self.assertEqual(saved["rate_task"]["buyer_state"], "SP")
+        self.assertFalse(saved["probe_required"])
+        self.assertEqual(done.evidence[0]["data"]["rows"][1][1:3], [1, 0])
