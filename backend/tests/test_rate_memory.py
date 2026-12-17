@@ -112,6 +112,7 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         for question, periods, direction in [
             ("那9月呢，只看SP州，不用复查", ["2018-08", "2018-09"], "up"),
             ("按刚才口径，改成同比，只看SP州，改查下降", ["2017-08", "2018-08"], "down"),
+            ("按刚才口径，改成同比、只看SP州、改查下降", ["2017-08", "2018-08"], "down"),
             ("9月呢，同比，只看SP州，不用复查", ["2017-09", "2018-09"], "up"),
             ("9月呢，跟8月比，只看SP州", ["2018-08", "2018-09"], "up"),
         ]:
@@ -126,14 +127,17 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(memory, before)
         self.assertIsNone(follow_rate("只看SP州，按卖家评级调查", memory))
         self.assertIsNone(follow_rate("9月呢，10月呢，只看SP州", memory))
+        for question in ("2018年9、10月", "9月、10月", "只看SP、RJ州"):
+            self.assertIsNone(follow_rate(question, memory))
         for question in ("只看SP州，只看RJ州", "改查上升，改查下降", "不用复查，剔除重点组复查"):
             self.assertIsNone(follow_rate(question, memory))
         self.assertEqual(memory, before)
-        for clauses in permutations(("改成同比", "只看SP州", "改查下降", "不用复查")):
-            scope = await self.registry.planner("，".join(clauses), [], memory, AsyncMock())
-            task = scope["inputs"]["compare_rate"]
-            self.assertEqual((task["periods"], task["direction"], task["buyer_state"], task["carry"]["probe"]),
-                             (["2017-08", "2018-08"], "down", "SP", False))
+        for separator in ("，", "、"):
+            for clauses in permutations(("改成同比", "只看SP州", "改查下降", "不用复查")):
+                scope = await self.registry.planner(separator.join(clauses), [], memory, AsyncMock())
+                task = scope["inputs"]["compare_rate"]
+                self.assertEqual((task["periods"], task["direction"], task["buyer_state"], task["carry"]["probe"]),
+                                 (["2017-08", "2018-08"], "down", "SP", False))
 
     async def test_compound_followup_survives_history_limit_and_failed_attempt(self):
         await self.start()

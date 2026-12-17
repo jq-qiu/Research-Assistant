@@ -35,7 +35,7 @@ def follow_rate(question: str, previous: dict) -> dict | None:
     changes = {}
     pending_state = previous.get("pending_buyer_state", False)
     # 先完整识别各项修改。包含无法识别的要求时整句交回规划，不返回已识别的一部分。
-    for clause in re.split(r"[，,。；;]+", text):
+    for clause in re.split(r"[，,。；;、]+", text):
         clause = clause.removesuffix("呢")
         change = None
         match = STATE.fullmatch(clause)
