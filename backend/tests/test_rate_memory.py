@@ -1,6 +1,8 @@
 """跨越历史截断后仍需按已确认的调查条件重新取证。"""
 
 import json
+from copy import deepcopy
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +11,7 @@ from unittest.mock import AsyncMock
 from app.memory.session import Session
 from app.models.client import ModelError
 from app.olist.adaptive import adaptive_prompt, adaptive_registry
+from app.olist.rate_memory import follow_rate
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.base import NeedsInput
@@ -100,3 +103,107 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(task["carry"]["probe"])
         changed = await self.registry.planner("不用复查", [], memory, AsyncMock())
         self.assertFalse(changed["inputs"]["compare_rate"]["carry"]["probe"])
+
+    async def test_compound_changes_apply_all_fields_without_planning_again(self):
+        await self.start()
+        memory = self.session.read(1)[2]
+        before = deepcopy(memory)
+        for question, periods, direction in [
+            ("那9月呢，只看SP州，不用复查", ["2018-08", "2018-09"], "up"),
+            ("按刚才口径，改成同比，只看SP州，改查下降", ["2017-08", "2018-08"], "down"),
+            ("9月呢，同比，只看SP州，不用复查", ["2017-09", "2018-09"], "up"),
+            ("9月呢，跟8月比，只看SP州", ["2018-08", "2018-09"], "up"),
+        ]:
+            with self.subTest(question=question):
+                ask = AsyncMock()
+                scope = await self.registry.planner(question, [], memory, ask)
+                task = scope["inputs"]["compare_rate"]
+                self.assertEqual((task["periods"], task["direction"], task["buyer_state"]), (periods, direction, "SP"))
+                if "不用复查" in question:
+                    self.assertFalse(task["carry"]["probe"])
+                ask.assert_not_awaited()
+                self.assertEqual(memory, before)
+        self.assertIsNone(follow_rate("只看SP州，按卖家评级调查", memory))
+        self.assertIsNone(follow_rate("9月呢，10月呢，只看SP州", memory))
+        for question in ("只看SP州，只看RJ州", "改查上升，改查下降", "不用复查，剔除重点组复查"):
+            self.assertIsNone(follow_rate(question, memory))
+        self.assertEqual(memory, before)
+        for clauses in permutations(("改成同比", "只看SP州", "改查下降", "不用复查")):
+            scope = await self.registry.planner("，".join(clauses), [], memory, AsyncMock())
+            task = scope["inputs"]["compare_rate"]
+            self.assertEqual((task["periods"], task["direction"], task["buyer_state"], task["carry"]["probe"]),
+                             (["2017-08", "2018-08"], "down", "SP", False))
+
+    async def test_compound_followup_survives_history_limit_and_failed_attempt(self):
+        await self.start()
+        for _ in range(4):
+            result = await self.run_round("同口径再算一次", request("compare_rate", sql=SQL), APPROVED)
+            self.assertEqual(result.status, "completed", result.answer)
+        self.assertNotIn(FIRST, [q for q, _ in self.session.read(4)[1]])
+        result = await self.run_round("按刚才口径，只看SP州，不用复查",
+                                      request("compare_rate", sql=STATE_SQL), APPROVED)
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 1, 2), result.answer)
+        self.assertEqual(result.evidence[0]["data"]["rows"][1][1:3], [1, 0])
+        before = self.session.read(4)
+        self.assertEqual(before[2]["rate_task"]["buyer_state"], "SP")
+        self.assertFalse(before[2]["probe_required"])
+        failed = await self.run_round("取消地区筛选，改查下降", ModelError("暂不可用"))
+        self.assertEqual(failed.reason, "model_error")
+        self.assertEqual(self.session.read(4), before)
+
+    async def test_pending_comparison_keeps_all_other_compound_changes(self):
+        await self.start()
+        memory = self.session.read(1)[2]
+        memory["comparison"]["lag"] = None
+        memory["probe_required"] = True
+        before = deepcopy(memory)
+        with self.assertRaises(NeedsInput) as pending:
+            await self.registry.planner("那9月呢，只看SP州，不用复查", [], memory, AsyncMock())
+        saved = pending.exception.resume_scope
+        self.assertEqual(saved["rate_task"]["buyer_state"], "SP")
+        self.assertFalse(saved["probe_required"])
+        scope = await self.registry.planner("同比", [], saved, AsyncMock())
+        task = scope["inputs"]["compare_rate"]
+        self.assertEqual(task["periods"], ["2017-09", "2018-09"])
+        self.assertEqual(task["buyer_state"], "SP")
+        self.assertFalse(task["carry"]["probe"])
+        self.assertEqual(memory, before)
+        ask = AsyncMock()
+        combined = await self.registry.planner("9月呢，改成同比，只看SP州，不用复查", [], memory, ask)
+        self.assertEqual(combined["inputs"]["compare_rate"]["periods"], ["2017-09", "2018-09"])
+        self.assertEqual(combined["inputs"]["compare_rate"]["buyer_state"], "SP")
+        self.assertFalse(combined["inputs"]["compare_rate"]["carry"]["probe"])
+        ask.assert_not_awaited()
+
+    async def test_compound_clarification_resumes_with_all_conditions_on_real_checkpoint(self):
+        folder = self.session.path.parent
+        catalog = fixture(folder / "three-months.db",
+                          orders=SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,y,delivered,2018-08-16,,"
+                          "\ne,x,delivered,2018-09-15,,",
+                          order_items=SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10\nd,1,p,s,1.01,0.10"
+                          "\nd,2,p,s,1.01,0.10\ne,1,p,s,1.01,0.10",
+                          customers="customer_id,customer_unique_id,customer_state\nx,u,SP\ny,v,RJ")
+        session = Session("复合澄清", catalog.version, folder / "compound.db")
+        agent = Agent(self.model, adaptive_registry(catalog), adaptive_prompt(catalog),
+                      Budget(max_history_chars=20), session=session, checkpoint_dir=folder / "checkpoints")
+        july_august = SQL + " AND substr(o.order_purchase_timestamp,1,7) IN ('2018-07','2018-08')"
+        self.model.chat.side_effect = [PLAN, request("compare_rate", sql=july_august), APPROVED]
+        first = await agent.run(FIRST.replace("8月环比", "8月比7月"))
+        self.assertEqual(first.status, "completed", first.answer)
+        before = session.read(4)
+        self.assertIsNone(before[2]["comparison"]["lag"])
+        calls = self.model.chat.await_count
+        self.model.chat.side_effect = []
+        pending = await agent.run("那9月呢，只看SP州，不用复查")
+        self.assertEqual((pending.status, pending.calls), ("needs_input", 0), pending.answer)
+        self.assertEqual(self.model.chat.await_count, calls)
+        self.assertEqual(session.read(4), before)
+        august_september = STATE_SQL + " AND substr(o.order_purchase_timestamp,1,7) IN ('2018-08','2018-09')"
+        self.model.chat.side_effect = [request("compare_rate", sql=august_september), APPROVED]
+        done = await agent.run("环比", resume_id=pending.run_id)
+        self.assertEqual((done.status, done.calls), ("completed", 1), done.answer)
+        memory = session.read(4)[2]
+        self.assertEqual(memory["rate_task"]["periods"], ["2018-08", "2018-09"])
+        self.assertEqual(memory["rate_task"]["buyer_state"], "SP")
+        self.assertFalse(memory["probe_required"])
+        self.assertEqual([row[1:3] for row in done.evidence[0]["data"]["rows"]], [[1, 0], [1, 0]])

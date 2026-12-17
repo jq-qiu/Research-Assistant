@@ -28,45 +28,71 @@ def follow_rate(question: str, previous: dict) -> dict | None:
         return None
     text = "".join(question.split()).strip("，,。？！?!")
     text = re.sub(r"^(?:请|那|继续|按|沿用|用|照)*(?:刚才|上次|之前|原来|相同|同样|同)(?:的)?口径[，,]?", "", text)
-    text = text.removesuffix("呢")
     task = dict(previous["rate_task"])
-    comparison = previous["comparison"]
-    lag = comparison["lag"]
+    comparison = dict(previous["comparison"])
     probe = previous["probe_required"]
-    if "pending_rate" in previous:
-        resolved = resolve_pending(text, comparison, previous["pending_rate"])
-        if not resolved:
-            raise NeedsInput("请提供同比、环比或基准年月。")
-        task["periods"] = [resolved["baseline"], resolved["target"]]
-        lag = resolved["lag"]
-        text = ""
-    if match := STATE.fullmatch(text):
-        task["buyer_state"] = match[1].upper()
-    elif RESET.fullmatch(text):
-        task["buyer_state"] = None
-    elif re.fullmatch(r"(?:只看|仅看|仅限).{1,12}", text):
-        raise NeedsInput("请提供两字母买家州代码，例如 SP。当前调查不能确认其他地区筛选。")
-    elif direction := re.fullmatch(r"(?:改查|改成|改为|换成|看)(上升|下降)", text):
-        task["direction"] = "up" if direction[1] == "上升" else "down"
-    elif text in {"不用复查", "不要复查", "不剔除重点组", "去掉重点组复查", "剔除重点组复查"}:
-        probe = not text.startswith("不")
-    elif text in {"反过来", "反过来比较", "交换两个月"}:
-        task["periods"], lag = task["periods"][::-1], None
-    elif text not in {"", "再算一次", "再查一次", "重新计算", "重新调查", "再查", "再算"}:
-        if not (explicit_months(text) or re.search("同比|环比|上个?月", text)):
+    temporal = []
+    changes = {}
+    # 先完整识别各项修改。包含无法识别的要求时整句交回规划，不返回已识别的一部分。
+    for clause in re.split(r"[，,。；;]+", text):
+        clause = clause.removesuffix("呢")
+        change = None
+        if match := STATE.fullmatch(clause):
+            change = "buyer_state", match[1].upper()
+        elif RESET.fullmatch(clause):
+            change = "buyer_state", None
+        elif re.fullmatch(r"(?:只看|仅看|仅限).{1,12}", clause):
+            raise NeedsInput("请提供两字母买家州代码，例如 SP。当前调查不能确认其他地区筛选。")
+        elif direction := re.fullmatch(r"(?:改查|改成|改为|换成|看)(上升|下降)", clause):
+            change = "direction", "up" if direction[1] == "上升" else "down"
+        elif clause in {"不用复查", "不要复查", "不剔除重点组", "去掉重点组复查", "剔除重点组复查"}:
+            change = "probe", not clause.startswith("不")
+        elif (explicit_months(clause) or re.search("同比|环比|上个?月", clause)
+              or clause in {"反过来", "反过来比较", "交换两个月"}):
+            temporal.append(clause)
+        elif clause not in {"", "再算一次", "再查一次", "重新计算", "重新调查", "再查", "再算"}:
             return None
+        if change:
+            key, value = change
+            if key in changes and changes[key] != value:
+                return None
+            changes[key] = value
+    probe = changes.pop("probe", probe)
+    task.update(changes)
+
+    # 分散的比较语句整体解析，避免把多个调查当作目标月的依次覆盖。
+    if len(temporal) > 1 and sum(len(explicit_months(c)) for c in temporal) > 1:
+        temporal = ["".join(temporal)]
+    pending = previous.get("pending_rate")
+    clarification = None
+    for clause in temporal:
+        if clause in {"反过来", "反过来比较", "交换两个月"}:
+            if pending:
+                return None
+            comparison = {**comparison, "target": comparison["baseline"],
+                          "baseline": comparison["target"], "lag": None}
+            continue
         try:
-            resolved = follow_periods(text, explicit_months(text), comparison)
+            resolved = (resolve_pending(clause, comparison, pending) if pending else
+                        follow_periods(clause, explicit_months(clause), comparison))
         except NeedsInput as exc:
             if exc.resume_scope and "pending_goal" in exc.resume_scope:
-                exc.resume_scope = {**previous, "pending_rate": exc.resume_scope["pending_goal"]}
+                pending = exc.resume_scope["pending_goal"]
+                clarification = str(exc)
+                continue
             raise
         if not resolved:
             return None
-        base, target, lag = resolved["baseline"], resolved["target"], resolved["lag"]
-        if len(base) == 2:
-            base = earlier(target, (int(target[-2:]) - int(base)) % 12 or 12)
-        task["periods"] = [base, target]
+        comparison, pending, clarification = resolved, None, None
+    base, target, lag = comparison["baseline"], comparison["target"], comparison["lag"]
+    if len(base) == 2:
+        base = earlier(target, (int(target[-2:]) - int(base)) % 12 or 12)
+    task["periods"] = [base, target]
+    if pending:
+        # 等待基准澄清时保留本轮其他条件，成功取证前不写回会话记忆。
+        raise NeedsInput(clarification or f"请为 {pending['target']} 提供同比、环比或基准年月。",
+                         resume_scope={**previous, "rate_task": task, "comparison": comparison,
+                                       "probe_required": probe, "pending_rate": pending})
     # 仅从上一轮已通过核验的结构化状态继承。当前轮的 SQL 和证据从头计算。
     task["carry"] = {"lag": lag, "path": previous["factor_path"], "probe": probe}
     task["probe_request"] = ""
