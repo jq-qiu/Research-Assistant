@@ -7,6 +7,8 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sqlglot import exp, parse_one
+
 from .population import ORDER_POPULATIONS, Population
 
 
@@ -59,6 +61,15 @@ GOODS = Amount("商品额（不含运费）", "order_items", "price_cents", "goo
 FREIGHT = Amount("运费", "order_items", "freight_value_cents", "freight_cents")
 PAID = Amount("支付额", "payments", "payment_value_cents", "paid_cents")
 AMOUNTS = (GOODS, FREIGHT, PAID)
+OLIST_MEASUREMENTS = {
+    key: dict(label=label, table="order_totals", column=amount.total, entity="order_id",
+              unit="分（雷亚尔）", terms=terms)
+    for key, label, amount, terms in (
+        ("goods", "每单商品额", GOODS, ("商品额", "商品金额")),
+        ("paid", "每单支付额", PAID, ("支付额", "支付金额")),
+        ("freight", "每单运费", FREIGHT, ("运费",)),
+    )
+}
 
 
 def amount_rules() -> str:
@@ -98,10 +109,25 @@ class Catalog:
     version: str
     counts: dict[str, int]
     populations: dict[str, Population] = field(default_factory=dict, kw_only=True)
+    measurements: dict[str, dict] = field(default_factory=dict, kw_only=True)
+
+    def column_names(self) -> dict[str, set[str]]:
+        """统一读取显式列清单和 SQLite 表定义，包括聚合建表后未标注类型的列。"""
+        result = {}
+        for name, info in self.describe().items():
+            if "ddl" in info:
+                schema = parse_one(info["ddl"], read="sqlite").this
+                result[name] = {c.name.lower() for c in schema.expressions
+                                if isinstance(c, (exp.ColumnDef, exp.Identifier))}
+            else:
+                result[name] = {column.lower() for column in info["columns"]}
+        return result
 
     def describe(self) -> dict:
         return {name: {"rows": self.counts[name], "grain": table.grain, "key": table.key,
-                       "columns": table.columns} for name, table in TABLES.items()}
+                       "columns": table.columns,
+                       "measurements": [m for m in self.measurements.values() if m["table"] == name]}
+                for name, table in TABLES.items()}
 
 
 def load_catalog(path: Path = DATABASE) -> Catalog:
@@ -111,6 +137,6 @@ def load_catalog(path: Path = DATABASE) -> Catalog:
             counts = json.loads(counts)
             if version != version_for(digest) or counts.keys() != TABLES.keys():
                 raise ValueError
-            return Catalog(path, version, counts, populations=ORDER_POPULATIONS)
+            return Catalog(path, version, counts, populations=ORDER_POPULATIONS, measurements=OLIST_MEASUREMENTS)
     except (sqlite3.Error, ValueError, TypeError, AttributeError):
         raise ValueError("Olist 数据未就绪，请运行 python -m app.olist.prepare 导入公开数据。") from None

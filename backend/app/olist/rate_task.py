@@ -13,6 +13,7 @@ from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
 from .catalog import Catalog, TABLES
 from .order_hit import order_count
+from .measurement import measurement_rule
 from .periods import earlier, rate_comparison, specified_periods
 from .rate_memory import STATE, follow_rate
 
@@ -82,17 +83,6 @@ def check_request(task: RateTask, question: str) -> dict:
     if task.axis_columns and len(task.axes) != len(task.axis_columns):
         raise ToolError("每个分组必须有一个对应的来源字段。")
     return comparison
-
-
-def columns_in(catalog: Catalog) -> set[str]:
-    result = set()
-    for info in catalog.describe().values():
-        if "ddl" in info:
-            tree = parse_one(info["ddl"], read="sqlite")
-            result.update(c.name.lower() for c in tree.find_all(exp.ColumnDef))
-        else:
-            result.update(name.lower() for name in info["columns"])
-    return result
 
 
 def stopping_rule(question: str, proposed: str) -> str:
@@ -205,12 +195,16 @@ def rate_planner(catalog: Catalog):
                 task = RateTask.model_validate(inherited)
                 comparison, path = constraints(question, task.periods, task.axes, task.stop_when, carry)
                 rule = order_count(catalog, task, question, population_locked=True)
+                measurement = None if rule else measurement_rule(catalog, task, question)
             except (ValidationError, ToolError) as exc:
                 raise NeedsInput("无法沿用上一轮口径，请明确指标和两个比较年月。") from exc
+            if previous.get("measurement_check") != (measurement.describe() if measurement else None):
+                raise NeedsInput("上轮指标的登记来源、单位或门槛已变化，请完整重述指标、门槛和比较月份。")
             if task.buyer_state and catalog.counts.keys() != TABLES.keys():
                 raise NeedsInput("这份数据未登记买家州筛选。")
             return {"question": question, "mode": "adaptive", "comparison": comparison, "factor_path": asdict(path),
                     "hit_check": rule.describe() if rule else None,
+                    "measurement_check": measurement.describe() if measurement else None,
                     "inputs": {"compare_rate": {**task.model_dump(), "carry": carry}}}
         payload = {"question": question, "history": history, "schema": catalog.describe(),
                    "populations": {k: v.definition for k, v in catalog.populations.items()}}
@@ -238,6 +232,7 @@ def rate_planner(catalog: Catalog):
         try:
             comparison = check_request(task, question)
             rule = order_count(catalog, task, question)
+            measurement = None if rule else measurement_rule(catalog, task, question)
         except ToolError as exc:
             raise RepairablePlan("request_mismatch") from exc
         if task.population not in catalog.populations:
@@ -252,7 +247,7 @@ def rate_planner(catalog: Catalog):
                 raise RepairablePlan("invalid_quote")
         if compact(task.probe_request) not in source[0]:
             raise RepairablePlan("invalid_quote")
-        columns = columns_in(catalog)
+        columns = set().union(*catalog.column_names().values())
         for label, column in zip(task.axes, task.axis_columns, strict=True):
             if column.lower() not in columns:
                 raise NeedsInput(f"找不到“{label}”对应的字段，请补充分组列或指定其他维度。")
@@ -270,6 +265,7 @@ def rate_planner(catalog: Catalog):
             raise RepairablePlan("missing_alternative")
         return {"question": question, "mode": "adaptive", "comparison": comparison, "factor_path": asdict(path),
                 "hit_check": rule.describe() if rule else None,
+                "measurement_check": measurement.describe() if measurement else None,
                 "inputs": {"compare_rate": bound}}
 
     return plan

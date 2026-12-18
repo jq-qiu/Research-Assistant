@@ -49,7 +49,7 @@ class OrderHitTests(unittest.IsolatedAsyncioTestCase):
     async def test_swapped_join_cannot_reassign_hits_even_when_totals_match(self):
         wrong = SQL.replace("USING(order_id)", """ON t.order_id=CASE o.order_id
             WHEN 'c' THEN 'd' WHEN 'd' THEN 'c' ELSE o.order_id END""")
-        with self.assertRaisesRegex(ToolError, "逐单"):
+        with self.assertRaisesRegex(ToolError, "逐对象"):
             await self.run_sample(wrong)
         with self.assertRaisesRegex(ToolError, "恰好一行"):
             await self.run_sample(SQL.replace("WHERE", "JOIN order_items i ON i.order_id=o.order_id WHERE"))

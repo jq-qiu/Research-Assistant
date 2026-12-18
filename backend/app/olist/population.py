@@ -58,10 +58,8 @@ def summary_sql(population: Population, source: str, periods: list[str], count_r
     start, end = periods
     check = join = ""
     if count_rule:
-        # 由可信订单汇总表重新计算每一单的命中标记，互换两笔订单的标记也能发现。
-        condition = f"COALESCE(trusted.{count_rule.field},0) {count_rule.op} {count_rule.value}"
-        check = f", COUNT(CASE WHEN trusted.order_id IS NULL OR s.hit IS NOT ({condition}) THEN 1 END) AS 命中差异数"
-        join = "LEFT JOIN order_totals trusted ON trusted.order_id=s.entity"
+        # 使用登记的来源按原始主键复算，不能复用模型的关联或单位换算。
+        check, join = count_rule.audit_sql()
     return f"""WITH samples AS MATERIALIZED ({source}),
         population AS MATERIALIZED (
             SELECT {population.month} AS period, {population.entity} AS entity
@@ -70,9 +68,9 @@ def summary_sql(population: Population, source: str, periods: list[str], count_r
         ), matched AS (
             SELECT period, entity FROM population INTERSECT SELECT period, entity FROM samples
         )
-        SELECT s.period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '无' AS 剔除组,
-               COUNT(DISTINCT entity) AS 去重数,
-               COUNT(CASE WHEN hit IN (0,1) THEN 1 END) AS 有效标记,
+        SELECT s.period AS 期次, COUNT(*) AS 样本数, SUM(s.hit) AS 命中数, '无' AS 剔除组,
+               COUNT(DISTINCT s.entity) AS 去重数,
+               COUNT(CASE WHEN s.hit IN (0,1) THEN 1 END) AS 有效标记,
                (SELECT COUNT(*) FROM population p WHERE p.period=s.period) AS 应有样本数,
                (SELECT COUNT(*) FROM matched m WHERE m.period=s.period) AS 匹配样本数{check}
         FROM samples s {join} GROUP BY s.period ORDER BY s.period='{start}' DESC"""
@@ -88,4 +86,4 @@ def validate_sample(rows, periods, *, check_hits=False):
             raise ToolError(f"{period} 分母与独立核对的对象不符，应有 {expected}，实际 {count}，匹配 {matched}。"
                             "保留未命中记录，用原始主键，检查内连接、过滤条件和统计月份。")
         if check_hits and difference != [0]:
-            raise ToolError(f"{period} 逐单核对的命中结果不符，请按订单号关联 order_totals 并检查命中条件。")
+            raise ToolError(f"{period} 逐对象核对的命中结果不符，请按原始主键关联登记表并检查命中条件。")

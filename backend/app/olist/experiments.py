@@ -19,6 +19,7 @@ from .amounts import amount_problem
 from .catalog import Catalog, TABLES
 from .hit_condition import check_threshold
 from .order_hit import CountRule, order_count
+from .measurement import MeasurementRule, measurement_rule
 from .population import summary_sql, validate_sample
 from .rate_memory import STATE
 from .rate_task import FactorPath, RateTask, check_request, constraints
@@ -76,7 +77,7 @@ def requires_probe(question: str, quote: str = "") -> bool:
     return requested
 
 
-def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule: CountRule | None = None) -> str:
+def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule: CountRule | MeasurementRule | None = None) -> str:
     if any(not label.strip() or not label.isprintable() or len(label) > 42 or "[" in label
            for label in [spec.metric, *spec.axes]):
         raise ToolError("请提供简短的指标和分组名称。")
@@ -96,7 +97,9 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
                       else f"实际 {len(actual)} 列，要求 {len(expected)} 列")
             raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
                             f"{', '.join(expected)}。保留两期筛选，修正别名或维度数量后重试。")
-        check_threshold(question, spec.hit_definition, tree.selects[2].unalias())
+        count_rule = count_rule or measurement_rule(catalog, spec, question)
+        if not isinstance(count_rule, MeasurementRule):
+            check_threshold(question, spec.hit_definition, tree.selects[2].unalias())
         if count_rule:
             count_rule.validate(tree)
         for pos, (label, item) in enumerate(zip(spec.axes, tree.selects[3:], strict=True)):
@@ -180,12 +183,12 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
                          f"WHERE customer_state='{spec.buyer_state}')")
             population = replace(population, definition=f"{population.definition}，买家州 {spec.buyer_state}",
                                  condition=f"({population.condition}) AND {condition}")
-        rule = order_count(catalog, spec, ctx.question, population_locked=bool(carry))
+        rule = order_count(catalog, spec, ctx.question, population_locked=bool(carry)) or measurement_rule(catalog, spec, ctx.question)
         source = sample_sql(spec, catalog, ctx.question, count_rule=rule)
         fact = await run(summary_sql(population, source, spec.periods, rule))
         validate_sample(fact["rows"], spec.periods, check_hits=bool(rule))
         if rule:
-            fact["hit_check"] = rule.describe()
+            fact["hit_check" if isinstance(rule, CountRule) else "measurement_check"] = rule.describe()
         fact["comparison"] = comparison
         fact["factor_path"] = asdict(path)
         fact["population"] = {"id": spec.population, "definition": population.definition}
@@ -193,7 +196,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         fact["probe_required"] = probe_required
         fact["metric"] = spec.metric
         fact["hit_definition"] = spec.hit_definition
-        if rule:
+        if isinstance(rule, CountRule):
             # 从原始订单日期取得覆盖信息，样本与命中仍使用已逐单核对的本轮查询。
             dated = f"""SELECT s.period AS m, s.hit, CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d
                         FROM ({source}) s JOIN orders o ON o.order_id=s.entity"""

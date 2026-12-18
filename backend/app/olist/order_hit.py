@@ -11,6 +11,7 @@ from app.tools.base import NeedsInput, ToolError
 
 from .catalog import TABLES
 from .hit_condition import BOUND, predicate, threshold
+from .measurement import audit_sql
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,9 @@ class CountRule:
     def describe(self) -> dict:
         return {"entity": "orders.order_id", "field": f"order_totals.{self.field}",
                 "unit": self.unit, "condition": f"{self.op} {self.value}"}
+
+    def audit_sql(self):
+        return audit_sql("order_totals", "order_id", self.field, self.op, self.value, missing_zero=True)
 
     def validate(self, query: exp.Select):
         # 要求直接读取已按订单分别汇总的商品和支付，拒绝同名别名及再次加总。

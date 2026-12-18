@@ -34,6 +34,7 @@ window_check.blocked 为 true 时，比较窗口会影响结论，直接结束�
 periods 依次是基准月和调查月，调查月减基准月。同比间隔12个月，环比1个月。
 按题意限定两期。每个统计对象每期一行，正确处理一对多和未命中记录，不按期次或分组汇总。
 单个数值门槛直接在最终 hit 列比较，或写 CASE WHEN 条件 THEN 1 ELSE 0 END，不要把边界写进 WHERE。
+有 measurements 登记时，直接使用指定表的原字段和实体键，先将门槛换成存储单位。单位不明时先澄清。
 axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。没有指定分组时选择有业务意义的低基数维度。
 用户要求去掉贡献最大的组再复算时，probe_request 摘录原句。排除取消订单等初始筛选写入 SQL，
 不属于剔除复查。否定、仅筛选或未提及复查时留空。返回的 probe_required 表示实际是否要求复查。
@@ -104,7 +105,9 @@ def verify(scope, evidence, gaps):
             raise ToolError("汇总的调查月、基准月或间隔与任务不一致。")
         if "hit_check" in scope and data.get("hit_check") != scope["hit_check"]:
             raise ToolError("命中核对的字段或单位与任务不一致。")
-        validate_sample(data["rows"], args["periods"], check_hits=bool(data.get("hit_check")))
+        if "measurement_check" in scope and data.get("measurement_check") != scope["measurement_check"]:
+            raise ToolError("数值指标的登记来源或单位与任务不一致。")
+        validate_sample(data["rows"], args["periods"], check_hits=bool(data.get("hit_check") or data.get("measurement_check")))
         window = data.get("window_check")
         if data.get("hit_check") and not window:
             raise ToolError("缺少订单样本的日期窗口核对。")

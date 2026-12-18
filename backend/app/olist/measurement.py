@@ -1,0 +1,153 @@
+"""用数据提供者登记的字段、实体和单位核对单个数值指标。"""
+
+from dataclasses import dataclass
+from fractions import Fraction
+import re
+
+from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
+
+from app.tools.base import NeedsInput, ToolError
+
+from .hit_condition import BOUND, REVERSE, WORDS, predicate
+
+
+UNITS = {
+    "毫秒": ("time", Fraction(1, 1000)), "秒": ("time", Fraction(1)),
+    "分钟": ("time", Fraction(60)), "小时": ("time", Fraction(3600)), "天": ("time", Fraction(86400)),
+    "元": ("CNY", Fraction(1)), "分": ("CNY", Fraction(1, 100)),
+    "雷亚尔": ("BRL", Fraction(1)), "分（雷亚尔）": ("BRL", Fraction(1, 100)),
+    "件": ("items", Fraction(1)), "笔": ("payments", Fraction(1)),
+}
+
+
+def quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def number(value) -> str:
+    value = Fraction(value)
+    return str(value.numerator) if value.denominator == 1 else f"({value.numerator}.0/{value.denominator})"
+
+
+def audit_sql(table, entity, field, op, value, *, missing_zero=False):
+    column = f"trusted.{quoted(field)}"
+    if missing_zero:
+        column = f"COALESCE({column},0)"
+    condition = f"({column} {op} {number(value)})"
+    check = (f", COUNT(CASE WHEN trusted.{quoted(entity)} IS NULL OR s.hit IS NOT {condition} "
+             "THEN 1 END) AS 命中差异数")
+    join = f"LEFT JOIN {quoted(table)} trusted ON trusted.{quoted(entity)}=s.entity"
+    return check, join
+
+
+def floating(node):
+    return any(isinstance(part, exp.Literal) and part.is_number and any(c in part.this.lower() for c in (".", "e"))
+               or isinstance(part, exp.Cast) and part.args["to"].sql().upper() in {"FLOAT", "DOUBLE", "REAL"}
+               for part in node.walk())
+
+
+def linear(node):
+    """只化简单字段的线性换算，不执行模型表达式，也不按字段名猜测单位。"""
+    if isinstance(node, exp.Paren):
+        return linear(node.this)
+    if isinstance(node, exp.Cast) and node.args["to"].sql().upper() in {"FLOAT", "DOUBLE", "REAL"}:
+        return linear(node.this)
+    if isinstance(node, exp.Coalesce) and [str(v) for v in node.expressions] == ["0"]:
+        return linear(node.this)
+    if isinstance(node, exp.Column):
+        return node, Fraction(1), Fraction(0)
+    if isinstance(node, exp.Literal) and node.is_number:
+        return None, Fraction(0), Fraction(node.this)
+    if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Div)):
+        a, x, b = linear(node.left)
+        c, y, d = linear(node.right)
+        if isinstance(node, (exp.Add, exp.Sub)) and (a is None or c is None or a == c):
+            sign = -1 if isinstance(node, exp.Sub) else 1
+            return a if a is not None else c, x + sign*y, b + sign*d
+        if isinstance(node, exp.Mul) and (a is None or c is None):
+            return (a, x*d, b*d) if c is None else (c, y*b, d*b)
+        if isinstance(node, exp.Div) and c is None and d:
+            if not floating(node):
+                raise ToolError("单位换算请使用实数除法，例如字段 / 60.0，避免整数除法改变临界值。")
+            return a, x/d, b/d
+    raise ToolError("请用登记字段的直接比较或线性单位换算生成 hit，复杂表达式需要明确计算口径。")
+
+
+@dataclass(frozen=True)
+class MeasurementRule:
+    label: str
+    table: str
+    entity: str
+    field: str
+    unit: str
+    op: str
+    value: Fraction
+
+    def describe(self):
+        return {"entity": f"{self.table}.{self.entity}", "field": f"{self.table}.{self.field}",
+                "unit": self.unit, "condition": f"{self.op} {number(self.value)}", "label": self.label}
+
+    def audit_sql(self):
+        return audit_sql(self.table, self.entity, self.field, self.op, self.value)
+
+    def validate(self, query):
+        actual = predicate(query.selects[2].unalias())
+        if not actual:
+            raise ToolError("请把 hit 写成登记字段与数字门槛的比较，或对应的 0/1 CASE 表达式。")
+        op, value, expression = actual
+        column, scale, offset = linear(expression)
+        sources = {alias.lower(): value for alias, value in traverse_scope(query)[-1].selected_sources.items()}
+        source = sources.get(column.table.lower(), (None, None))[1] if column is not None and column.table else None
+        if column is not None and not column.table and len(sources) == 1:
+            source = next(iter(sources.values()))[1]
+        if (column is None or column.name.lower() != self.field.lower() or not isinstance(source, exp.Table)
+                or source.name.lower() != self.table.lower()):
+            raise ToolError(f"{self.label}必须直接读取登记字段 {self.table}.{self.field}，请核对来源并标明表别名。")
+        if scale < 0:
+            op = REVERSE[op]
+        if not scale or (op, (Fraction(value)-offset)/scale) != (self.op, self.value):
+            raise ToolError(f"{self.label}按存储单位应为 {self.table}.{self.field} {self.op} {number(self.value)}（{self.unit}），请核对换算和严格边界。")
+
+
+def measurement_rule(catalog, task, question):
+    if not catalog.measurements:
+        return None
+    # 只看指标、命中摘录和紧邻门槛的原文字段，避免把单独要求的分组字段当作命中字段。
+    text = "".join(question.split()).casefold()
+    labels = ["".join(label.split()).casefold() for label in (task.metric, task.hit_definition)]
+    bounds = [clause[:match.start()] for clause in re.split(r"[，,。；;！？]", text)
+              if (match := BOUND.search(clause))]
+    matches = []
+    for meta in catalog.measurements.values():
+        terms = [term.casefold() for term in (meta["label"], meta["column"], *meta["terms"]) if term]
+        if (any(term in label for label in labels for term in terms)
+                or any(prefix.endswith(term) for prefix in bounds for term in terms)):
+            matches.append(meta)
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise NeedsInput("命中条件对应多个登记指标，请明确一个字段和数量门槛。")
+    meta = matches[0]
+    if meta["unit"] not in UNITS:
+        raise NeedsInput(f"{meta['label']}的存储单位未登记，请由数据提供者补充单位后再比较。")
+    columns = catalog.column_names().get(meta["table"], set())
+    if not {meta["column"].lower(), meta["entity"].lower()} <= columns:
+        raise NeedsInput(f"{meta['label']}登记的字段或实体主键不在当前数据中，请核对数据字典。")
+    quantities = set()
+    for text in (question, task.hit_definition):
+        text = "".join(text.split())
+        for match in BOUND.finditer(text):
+            suffix = text[match.end():]
+            unit = next((u for u in sorted(UNITS, key=len, reverse=True) if suffix.startswith(u)), None)
+            quantities.add((WORDS[match[1]], Fraction(match[2]), unit))
+        if quantities:
+            break
+    if len(quantities) != 1:
+        raise NeedsInput(f"请明确{meta['label']}的一个数字门槛和单位。")
+    op, value, unit = quantities.pop()
+    kind, factor = UNITS[meta["unit"]]
+    if unit not in UNITS or UNITS[unit][0] != kind:
+        raise NeedsInput(f"请确认{meta['label']}门槛的单位，存储单位为{meta['unit']}，不同量纲或币种不能直接比较。")
+    return MeasurementRule(meta["label"], meta["table"], meta["entity"], meta["column"], meta["unit"],
+                           op, value*UNITS[unit][1]/factor)
