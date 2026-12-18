@@ -61,8 +61,10 @@ def baseline_first(text: str, dates: list[re.Match]) -> bool:
     middle = text[dates[0].end():dates[1].start()]
     fixed = _FIXED.search(text)
     return bool((fixed and fixed.start("base") == dates[0].start())
-                or re.search(r"(?:相比于?|相较于?|(?<!比)较|从|基准月为)$", prefix)
-                or re.match(r"到|至|(?:作为|为)基准|相比|相较", middle))
+                or re.search(r"(?:相比于?|相较于?|相对于?|(?<!比)较|从|基准月为)$", prefix)
+                or re.match(r"到|至|(?:作为|为)基准", middle)
+                # 比较词位于两个日期之间时，逗号区分“甲相比乙”和“与乙相比，甲”。
+                or re.match(r"(?:相比|相较)(?:[，,]|之下)", middle))
 
 
 def rate_comparison(periods: list[str], question: str) -> dict:
@@ -86,7 +88,7 @@ def rate_comparison(periods: list[str], question: str) -> dict:
         if len(dates) == 2 and baseline_first(text, dates):
             first, second = second, first
         elif len(dates) != 2 or not (
-                re.search("比|较", text[dates[0].end():dates[1].start()])
+                re.search("比|较|相对", text[dates[0].end():dates[1].start()])
                 or re.match("相比|相较|比", text[dates[1].end():])):
             # 不带方向的枚举按时间先后比较，不能让模型任意调换方向。
             if base > target:
@@ -153,7 +155,7 @@ def comparison_pair(question: str, mentions: list[str], target: str | None, base
         middle = text[dates[0].end():dates[1].start()]
         if baseline_first(text, dates):
             first, second = second, first
-        elif not re.search("比|较", middle) and "比" not in text[dates[1].end():]:
+        elif not re.search("比|较|相对", middle) and "比" not in text[dates[1].end():]:
             # 无明确语序时只允许唯一、可核对的角色分配。
             if target.endswith(second) and baseline.endswith(first):
                 first, second = second, first
