@@ -180,7 +180,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
                          f"WHERE customer_state='{spec.buyer_state}')")
             population = replace(population, definition=f"{population.definition}，买家州 {spec.buyer_state}",
                                  condition=f"({population.condition}) AND {condition}")
-        rule = order_count(catalog, spec, ctx.question)
+        rule = order_count(catalog, spec, ctx.question, population_locked=bool(carry))
         source = sample_sql(spec, catalog, ctx.question, count_rule=rule)
         fact = await run(summary_sql(population, source, spec.periods, rule))
         validate_sample(fact["rows"], spec.periods, check_hits=bool(rule))

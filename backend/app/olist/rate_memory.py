@@ -5,6 +5,7 @@ import re
 from app.tools.base import NeedsInput
 
 from .periods import earlier, explicit_months, follow_periods, resolve_pending
+from .population import ORDER_POPULATIONS, Population
 
 
 STATE = re.compile(r"(?:只看|仅看|仅限|限定|买家州为|买家州是)(?:买家州为?|地区)?([A-Za-z]{2})(?![A-Za-z])州?")
@@ -23,7 +24,7 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
                          "window_sensitive": data.get("window_check", {}).get("blocked", False)}}
 
 
-def follow_rate(question: str, previous: dict) -> dict | None:
+def follow_rate(question: str, previous: dict, *, populations: dict[str, Population]) -> dict | None:
     if "rate_task" not in previous:
         return None
     text = "".join(question.split()).strip("，,。？！?!")
@@ -47,7 +48,14 @@ def follow_rate(question: str, previous: dict) -> dict | None:
         elif RESET.fullmatch(clause):
             change = "buyer_state", None
             pending_state = False
-        elif re.fullmatch(r"(?:只看|仅看|仅限).{1,12}", clause):
+        elif re.fullmatch(r"(?:只看|仅看|仅限)(?:已签收|已送达)(?:的)?(?:订单)?", clause):
+            current = task["population"]
+            if (current not in ORDER_POPULATIONS or populations.get(current) != ORDER_POPULATIONS[current]
+                    or populations.get("delivered") != ORDER_POPULATIONS["delivered"]):
+                return None
+            # 已含签收限制的分母继续保留其他条件，仅对全部订单追加签收要求。
+            change = "population", "delivered" if current == "all" else current
+        elif re.fullmatch(r"(?:只看|仅看|仅限)买家州(?:为|是)?.{0,12}", clause):
             pending_state = True
         elif direction := re.fullmatch(r"(?:改查|改成|改为|换成|看)(上升|下降)", clause):
             change = "direction", "up" if direction[1] == "上升" else "down"
@@ -114,8 +122,8 @@ def follow_rate(question: str, previous: dict) -> dict | None:
     return task
 
 
-def scope_only(question: str, previous: dict) -> bool:
+def scope_only(question: str, previous: dict, *, populations: dict[str, Population]) -> bool:
     try:
-        return follow_rate(question, previous) is not None
+        return follow_rate(question, previous, populations=populations) is not None
     except NeedsInput:
         return True

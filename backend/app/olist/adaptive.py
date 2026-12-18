@@ -198,5 +198,6 @@ def adaptive_registry(catalog: Catalog, *, semantic_review: bool = True) -> Tool
                         Tool("clarify_analysis", "请用户补充缺少的业务条件或字段", Clarification, clarify, evidence=False),
                         dataset_version=catalog.version, verifier=verify,
                         reviewer=partial(review, catalog) if semantic_review else None,
-                        remember=remember if semantic_review else None, scope_only=scope_only,
+                        remember=remember if semantic_review else None,
+                        scope_only=partial(scope_only, populations=catalog.populations),
                         submit_when=submit_when, planner=rate_planner(catalog) if semantic_review else None)

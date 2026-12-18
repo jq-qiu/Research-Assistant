@@ -392,7 +392,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         start = await self.client.post("/api/runs", json={"dataset": "olist-rates", "question": FIRST})
         path = "/api/runs/" + start.json()["run_id"]
         await self.stream(path)
-        follow = await self.client.post(path + "/followup", json={"question": "只看广东，不用复查"})
+        follow = await self.client.post(path + "/followup", json={"question": "只看买家州为广东，不用复查"})
         child = follow.json()
         child_path = "/api/runs/" + child["run_id"]
         _, pending = await self.stream(child_path)

@@ -198,13 +198,13 @@ def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
 
 def rate_planner(catalog: Catalog):
     async def plan(question: str, history: list[dict], previous: dict, ask: AskModel) -> dict:
-        inherited = follow_rate(question, previous)
+        inherited = follow_rate(question, previous, populations=catalog.populations)
         if inherited:
             carry = inherited.pop("carry")
             try:
                 task = RateTask.model_validate(inherited)
                 comparison, path = constraints(question, task.periods, task.axes, task.stop_when, carry)
-                rule = order_count(catalog, task, question)
+                rule = order_count(catalog, task, question, population_locked=True)
             except (ValidationError, ToolError) as exc:
                 raise NeedsInput("无法沿用上一轮口径，请明确指标和两个比较年月。") from exc
             if task.buyer_state and catalog.counts.keys() != TABLES.keys():

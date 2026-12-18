@@ -46,7 +46,7 @@ class CountRule:
             raise ToolError(f"请直接从 order_totals.{self.field} 读取每单计数（{self.unit}），按 order_id 关联。")
 
 
-def order_count(catalog, task, question: str) -> CountRule | None:
+def order_count(catalog, task, question: str, *, population_locked: bool = False) -> CountRule | None:
     if catalog.counts.keys() != TABLES.keys():
         return None
     text = "".join(question.split())
@@ -71,6 +71,9 @@ def order_count(catalog, task, question: str) -> CountRule | None:
         suffix = text[match.end():]
         if suffix.startswith(("件", "笔", "元", "小时", "天", "次", "雷亚尔")) and not suffix.startswith(unit):
             raise ToolError(f"请确认计数条件的单位，应使用{unit}。")
+    # 继承路径已经逐项合并筛选，沿用完整分母，避免短追问抹去明细或有效日期限制。
+    if population_locked:
+        return CountRule(field, unit, *boundary)
     if re.search(r"(?:已签收|已送达)(?:且|并|又)?(?:含有|有|包含|存在)(?:商品|订单)?明细", text):
         if task.population != "delivered_items":
             raise ToolError("已签收且有商品明细的订单必须使用 delivered_items 分母。")

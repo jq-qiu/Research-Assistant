@@ -13,6 +13,7 @@ from app.memory.session import Session
 from app.models.client import ModelError
 from app.olist.adaptive import adaptive_prompt, adaptive_registry
 from app.olist.rate_memory import follow_rate
+from app.olist.population import Population
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.base import NeedsInput
@@ -86,7 +87,7 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed.reason, "model_error")
         self.assertEqual(self.session.read(4), before)
         with self.assertRaises(NeedsInput):
-            await self.registry.planner("按刚才口径，只看广东", [], before[2], AsyncMock())
+            await self.registry.planner("按刚才口径，只看买家州为广东", [], before[2], AsyncMock())
 
     async def test_pending_month_and_branch_survive_clarification(self):
         await self.start()
@@ -125,12 +126,12 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(task["carry"]["probe"])
                 ask.assert_not_awaited()
                 self.assertEqual(memory, before)
-        self.assertIsNone(follow_rate("只看SP州，按卖家评级调查", memory))
-        self.assertIsNone(follow_rate("9月呢，10月呢，只看SP州", memory))
+        self.assertIsNone(follow_rate("只看SP州，按卖家评级调查", memory, populations=self.catalog.populations))
+        self.assertIsNone(follow_rate("9月呢，10月呢，只看SP州", memory, populations=self.catalog.populations))
         for question in ("2018年9、10月", "9月、10月", "只看SP、RJ州"):
-            self.assertIsNone(follow_rate(question, memory))
+            self.assertIsNone(follow_rate(question, memory, populations=self.catalog.populations))
         for question in ("只看SP州，只看RJ州", "改查上升，改查下降", "不用复查，剔除重点组复查"):
-            self.assertIsNone(follow_rate(question, memory))
+            self.assertIsNone(follow_rate(question, memory, populations=self.catalog.populations))
         self.assertEqual(memory, before)
         for separator in ("，", "、"):
             for clauses in permutations(("改成同比", "只看SP州", "改查下降", "不用复查")):
@@ -219,7 +220,7 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         memory["comparison"]["lag"] = None
         before = deepcopy(memory)
         with self.assertRaises(NeedsInput) as pending:
-            await self.registry.planner("那9月呢，只看广东，不用复查", [], memory, AsyncMock())
+            await self.registry.planner("那9月呢，只看买家州为广东，不用复查", [], memory, AsyncMock())
         scope = pending.exception.resume_scope
         self.assertTrue(scope["pending_buyer_state"])
         self.assertIn("pending_rate", scope)
@@ -243,7 +244,7 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(labelled["inputs"]["compare_rate"], task)
         both = await self.registry.planner("环比，SP", [], scope, AsyncMock())
         self.assertEqual(both["inputs"]["compare_rate"], task)
-        self.assertIsNone(follow_rate("SP", memory))
+        self.assertIsNone(follow_rate("SP", memory, populations=self.catalog.populations))
         self.assertEqual(memory, before)
 
     async def test_state_clarification_resumes_from_checkpoint_without_losing_probe_choice(self):
@@ -251,7 +252,7 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         await self.start()
         before = self.session.read(4)
         self.model.chat.side_effect = []
-        pending = await self.agent.run("只看广东，不用复查")
+        pending = await self.agent.run("只看买家州为广东，不用复查")
         self.assertEqual((pending.status, pending.calls), ("needs_input", 0), pending.answer)
         self.assertEqual(self.session.read(4), before)
         self.model.chat.side_effect = [request("compare_rate", sql=STATE_SQL), APPROVED]
@@ -262,3 +263,55 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["rate_task"]["buyer_state"], "SP")
         self.assertFalse(saved["probe_required"])
         self.assertEqual(done.evidence[0]["data"]["rows"][1][1:3], [1, 0])
+
+    async def test_unknown_filter_returns_to_planning_without_assuming_a_state(self):
+        await self.start()
+        memory = self.session.read(1)[2]
+        before = deepcopy(memory)
+        for question in ("只看退款订单", "只看广东", "只看卖家州为SP", "只看SP州，只看已取消订单"):
+            with self.subTest(question=question):
+                self.assertIsNone(follow_rate(question, memory, populations=self.catalog.populations))
+                ask = AsyncMock(return_value=json.dumps({"decision": "clarify", "feedback": "请确认订单筛选条件。"}))
+                with self.assertRaises(NeedsInput) as pending:
+                    await self.registry.planner(question, [], memory, ask)
+                ask.assert_awaited_once()
+                payload = json.loads(ask.await_args.args[0][-1]["content"])
+                self.assertEqual(payload["question"], question)
+                self.assertEqual(payload["previous"]["rate_task"], memory["rate_task"])
+                self.assertIsNone(pending.exception.resume_scope)
+                self.assertEqual(memory, before)
+
+    async def test_delivered_filter_refines_all_orders_and_preserves_other_constraints(self):
+        plan = json.loads(PLAN["content"])
+        plan["task"]["population"] = "all"
+        all_sql = SQL.replace("t.items>1", "COALESCE(t.items,0)>1").replace(
+            "WHERE o.order_status='delivered' AND t.items>0", "")
+        question = FIRST.replace("已签收且有商品明细的订单", "全部订单")
+        first = await self.run_round(question, {"content": json.dumps(plan)},
+                                     request("compare_rate", sql=all_sql), APPROVED)
+        self.assertEqual(first.status, "completed", first.answer)
+        self.assertEqual(first.evidence[0]["data"]["rows"][1][1], 3)
+        second = await self.run_round("只看已签收订单，不用复查",
+                                      request("compare_rate", sql=all_sql + " WHERE o.order_status='delivered'"), APPROVED)
+        self.assertEqual((second.status, second.calls, second.turns), ("completed", 1, 2), second.answer)
+        self.assertEqual(second.evidence[0]["data"]["rows"][1][1], 2)
+        self.assertEqual(self.session.read(1)[2]["rate_task"]["population"], "delivered")
+        memory = self.session.read(1)[2]
+        for population in ("delivered_items", "delivered_dates", "delivered_scores"):
+            with self.subTest(population=population):
+                memory["rate_task"]["population"] = population
+                scope = await self.registry.planner("只看已签收订单", [], memory, AsyncMock())
+                self.assertEqual(scope["inputs"]["compare_rate"]["population"], population)
+        memory["rate_task"]["population"] = "all"
+        other = {"all": Population("每张工单一行", "job", "month", "job_id")}
+        self.assertIsNone(follow_rate("只看已签收订单", memory, populations=other))
+
+    async def test_repeating_delivered_filter_keeps_items_population_through_execution(self):
+        await self.start()
+        result = await self.run_round("只看已签收订单，不用复查",
+                                      request("compare_rate", sql=SQL), APPROVED)
+        self.assertEqual((result.status, result.calls, result.turns), ("completed", 1, 2), result.answer)
+        sample = result.evidence[0]["data"]
+        self.assertEqual(sample["rows"][1][1:3], [2, 1])
+        self.assertIn("有明细", sample["population"]["definition"])
+        self.assertEqual(self.session.read(1)[2]["rate_task"]["population"], "delivered_items")
