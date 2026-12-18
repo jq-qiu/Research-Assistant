@@ -39,9 +39,15 @@ class BranchReplayTests(unittest.IsolatedAsyncioTestCase):
                 ])
 
                 async def respond(messages, **kwargs):
-                    if kwargs["json_output"] and "task" in messages[0]["content"]:
-                        return {"content": json.dumps(dict(decision="approve", task=task))}
-                    return APPROVED if kwargs["json_output"] else next(actions)
+                    if not kwargs["json_output"]:
+                        return next(actions)
+                    # 规划和审核的提示都可能提到任务。审核请求还包含待核对的证据。
+                    payload = json.loads(messages[-1]["content"])
+                    if "evidence" in payload:
+                        self.assertTrue(payload["evidence"])
+                        return APPROVED
+                    self.assertIn("populations", payload)
+                    return {"content": json.dumps(dict(decision="approve", task=task))}
 
                 model = AsyncMock()
                 model.chat.side_effect = respond
