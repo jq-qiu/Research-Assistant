@@ -15,7 +15,7 @@ from holdout_cases import COUNTS, GROUPS, SCHEMAS, TRIALS
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def score(case, result):
+def score(case, result, *, counts=COUNTS, groups=GROUPS):
     if result.status == "needs_input":
         return "通过" if case.missing and case.missing in result.answer and not result.evidence else "澄清错误"
     if result.status != "completed":
@@ -31,7 +31,7 @@ def score(case, result):
     months = list(case.periods)
     if args["direction"] != case.direction or args["periods"] != months:
         return "理解错误"
-    old, new = [COUNTS[case.db][m] for m in months]
+    old, new = [counts[case.db][m] for m in months]
     raw = [[month, 4, sum(hits)] for month, hits in zip(months, (old, new), strict=True)]
     if [r[:3] for r in sample["data"]["rows"]] != raw:
         return "计算错误"
@@ -47,7 +47,7 @@ def score(case, result):
         return "通过" if not tail and "未出现预期的" in result.answer else "理解错误"
     if len(tail) != 1 or tail[0]["name"] != "test_factor" or tail[0]["arguments"]["sample_id"] != start+1:
         return "理解错误"
-    expected = sorted([label, 2, old[i], 2, new[i]] for i, label in enumerate(GROUPS[case.db]))
+    expected = sorted([label, 2, old[i], 2, new[i]] for i, label in enumerate(groups[case.db]))
     if sorted(tail[0]["data"]["rows"]) != expected or f"[{start+2}]" not in result.answer:
         return "计算错误"
     return "通过"
