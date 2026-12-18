@@ -2,18 +2,43 @@
 
 from copy import deepcopy
 from contextlib import closing
+import hashlib
+import json
 from pathlib import Path
 import sqlite3
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
 from check_reliability import score
+from compare_reliability import compare
 from reliability_cases import COUNTS, GROUPS, REFERENCES, SCHEMAS, TRIALS
 
 
 class ReliabilityEvalTests(unittest.TestCase):
+    def test_paired_scoring_rechecks_answers_instead_of_trusting_labels(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        before, after = folder / "before", folder / "after"
+        batch = hashlib.sha256((Path(__file__).resolve().parents[2] / "evals/reliability_cases.py").read_bytes()).hexdigest()
+        rows = [dict(batch=batch, key=c.key, trial=t, model="测试", budget={}, status="needs_input",
+                     answer="请提供单位", evidence=[], verdict="通过", tokens=123, seconds=1)
+                for c in TRIALS for t in (1, 2)]
+
+        def write(path, values):
+            path.write_text("\n".join(json.dumps(r) for r in values), encoding="utf-8")
+
+        write(before, rows)
+        write(after, rows)
+        summary = compare(before, after)["after"]
+        self.assertEqual((summary["passed"], summary["always_passed"], summary["tokens"]), (2, 1, 16 * 123))
+        for bad in (rows[:-1], [*rows, rows[0]], [dict(rows[0], batch="错误"), *rows[1:]],
+                    [dict(rows[0], model="另一个模型"), *rows[1:]]):
+            write(after, bad)
+            with self.assertRaises(ValueError):
+                compare(before, after)
+
     def test_reference_counts_and_boundaries(self):
         for case in TRIALS:
             if case.missing:

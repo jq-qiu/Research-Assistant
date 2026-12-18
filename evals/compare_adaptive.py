@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from adaptive_cases import CASES, ddl
 from adaptive_grading import grade
+from paired_trials import paired_trials
 
 
 def read(path, arm):
@@ -56,15 +57,7 @@ def summarize(records):
 
 def compare(before, after):
     a, b = read(before, "baseline"), read(after, "adaptive")
-    trials = max((n for n, _ in a), default=0)
-    if trials < 2 or set(a) != set(b) or set(a) != {(n, c.key) for n in range(1, trials+1) for c in CASES}:
-        raise ValueError("两组记录必须覆盖全部题目，至少两轮且逐题配对。")
-    config = {json.dumps([r["model"], r["budget"]], sort_keys=True) for r in (*a.values(), *b.values())}
-    if len(config) != 1:
-        raise ValueError("模型或预算不一致，不能比较。")
-    model, budget = json.loads(config.pop())
-    return {"model": model, "budget": budget, "trials": trials, "cases": len(CASES),
-            "baseline": summarize(a), "adaptive": summarize(b)}
+    return {**paired_trials(a, b, CASES), "baseline": summarize(a), "adaptive": summarize(b)}
 
 
 if __name__ == "__main__":
