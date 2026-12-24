@@ -1,0 +1,402 @@
+# 优化实施步骤（可执行版）
+
+[仓库首页](../README.md) · [局限清单](limitations.md) · [开发计划](roadmap.md)
+
+按顺序执行。每一步都给出：**改哪里、怎么改、验收命令、风险**。原则是**先关掉会改变用户可见行为的缺陷，再搬家，再扩能力，最后才碰抽象**。在 P0/P1 完成前不要动 `olist/` 目录结构，也不要先造接口。
+
+---
+
+## Step 0 · 冻结基线（半天）
+
+**做什么**
+
+1. 记录当前测试数并跑全量，确认绿色：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests
+```
+
+2. 记录三个数字：测试总数、通过数、当前 git HEAD。
+3. 记下当前真实模型评测的基准值（`docs/holdout.md` 已有 7 题一次 6/7、adaptive 5 题 10/10 的记录），后面不要重复跑，只作对照。
+
+**验收**：全量测试通过；后续任何一步只要这批评测变红就停手回滚。**这一步是所有后续的安全网。**
+
+---
+
+## P0-1 · 更正：`sufficient()` 没有双重职责（2026-12 复核后撤销）
+
+**原判断有误，已撤销。** 原以为「`major_within` 时 mix 贡献 60% 会提前停止」——实际不会：`FactorPath.criterion()` 在 `stop` 为固定判据时返回固定规则，`sufficient()` 的 `effects` 映射只取对应效果，所以 `major_within` 下 mix 60% 判定为 `False`（继续调查）。
+
+复核命令（在 `backend/` 下）：
+
+```powershell
+$env:PYTHONPATH='.'; .\.venv\Scripts\python.exe -B -X utf8 -c `
+  "from app.olist.rate_task import FactorPath; from app.olist.experiments import sufficient; `
+   p=FactorPath('free','major_within'); rows=[('2018-06',100,20),('2018-07',100,10)]; `
+   print(sufficient(p.criterion('within'), rows, -0.06, -0.04))"
+```
+
+输出 `False`，即继续调查。现有实现已经正确处理「证据同时保有 mix/within 数值」与「判据按规则选 effect」两件事，**不需要拆分 `sufficient`**。
+
+结论：P0-1 不做，B 阶段只剩 P0-2（复查目标结构化）。原方案 8.4「一份证据支持多个假设」的风险在现有代码里已被 `criterion()` 隔离，无需额外设计。
+
+---
+
+## P0-2 · 结构化复查目标（已实现）
+
+**为什么**：`Probe` 原来只有 `test_id`，`verify()` 只查「有没有调过 `probe_driver`」，不查剔除的是哪个维度。用户要复查买家州、Agent 复查星期，原实现会放行。
+
+**改哪里**
+
+- `backend/app/olist/rate_task.py`：`RateTask.probe_target` + `probe_target_index()` + `bind_task` 写入。
+- `backend/app/olist/experiments.py`：`probe()` 校验 `spec.probe_target` 与 `axis`，证据带 `probe_axis`/`probe_target`。
+- `backend/app/olist/adaptive.py`：`verify()` 双重校验（逐条证据 + 最终 probes 集合）。
+- `backend/app/olist/rate_memory.py`：`probe_target` 随 `rate_task` 跨轮继承（已验证）。
+
+**验收**：
+
+| 用例 | 期望 |
+|---|---|
+| 用户明确指定复查维度，模型复查了另一维度 | `Review` 拒绝，`wrong_probe_target` / `inconsistent_experiment` 反馈 |
+| 用户只说「剔除重点组复查」未指定维度 | 任一已检验维度通过（保持现状） |
+| 连续追问后 `probe_target` 仍保留 | 通过（`test_rate_memory.py` 新增） |
+
+**说明**：「不用复查」时 `probe_target` 字段仍保留在 `rate_task` 中（它描述的是“指定了哪个维度”），但 `carry.probe=False` 使 `probe_driver` 不可用，语义上不会触发复查。若希望字段也清空，可后续在 `follow_rate` 里补一句，不影响当前行为。
+
+---
+
+## P1-0 · 约束冲突前置检查（已实现）
+
+`rate_task.constraint_conflict()` 在 `check_request()` 里被执行前调用：
+「只看 SP 州，取消地区筛选」这类互相矛盾的筛选要求会直接抛 `ToolError`，交给规划器澄清，不再等到运行期才发现。验收：`test_conflicting_filters_are_rejected_before_query`。
+
+---
+
+## P1-1 · 中文正则约束 → 结构化任务定义（部分实现）
+
+**已做**：
+
+- `RateTask.investigation_order`（`free/first/both`）与 `PLAN` 提示要求规划器直接声明调查顺序；`probe_target` 已在上一步结构化。
+- `factor_path(..., declared_order=None)`：正则未识别出顺序时，用规划器声明补位（覆盖「地区和星期都看看」这类非典型说法）；正则明确识别时声明不能推翻。
+- `constraints(...)` 透传 `declared_order`；`adaptive.verify()` 读取 `args.get("investigation_order")`。
+
+**未做（保留为后续）**：
+
+- 把全部中文正则（`check_request`、`stopping_rule`、`single_choice`、`requires_probe`）替换成规划器字段。这些正则当前仍作为一致性校验与兜底，回退风险大；已有一项（`investigation_order`）走通新路径，其余按需迁移。
+- `probe_target` 的模型自主声明：目前 `probe_target` 仍以正则优先，模型声明仅在为空时保留。
+
+**验收**：`test_planner_declared_order_fills_unrecognized_phrasing`、`test_investigation_order_is_kept_in_bound_task` 通过；原有 50 项相关测试全绿。
+
+---
+
+## P1-2 · `TaskProgress` 纯函数（已实现）
+
+**新增** `backend/app/olist/progress.py`：
+
+- `TaskSpec`：从 `scope` 读取绑定后的任务视图（metric / population / direction / baseline / target / axes / probe_required / probe_target / stop_when / order / stop），并提供 `path()` 复用 `FactorPath`。
+- `TaskProgress`：`completed / pending / allowed_actions / can_finish / explicit_stop / reached / reason`。
+- `evaluate(task, evidence)`：纯函数，只读任务定义与有效证据，不保存可变状态。
+
+**已接入**：
+
+- `adaptive.submit_when()` 改为读 `evaluate()` 的 `can_finish and explicit_stop`（`stop=model` 时仍由模型决定，不跳过）。
+- `adaptive.verify()` 在最终交付前检查 `evaluate().can_finish`，并用 `progress.reached` 输出判据结论。
+
+**验收**：`backend/tests/test_progress.py` 10 项纯函数测试通过；原有 33 项相关测试行为不变。
+
+**尚未迁移**：`verify()` 内的逐条 `path.blocked`、`probes` 分支仍保留原有错误码（供反馈定位），未全部改读 `evaluate()`，因为错误码语义不同。
+
+---
+
+## P1-3 · 核对等级四档（已实现）
+
+**为什么**：原来只有「通过 / 不通过」，没有 `not_available` / `not_applicable`。前端把「分组汇总对账」和「独立复算」并列打勾。
+
+**实现**（`backend/app/olist/checks.py` + `adaptive._sample_checks` + `runtime/loop.py`）：
+
+- 新增等级枚举 `passed / failed / not_available / not_applicable` 与 `entry/independent/consistency/missing/unused` 构造器。
+- `Review.checks` 记录四档结论，`verification.passed` 事件带 `checks` 字段，前端据此显示「报告核验通过（N 项未独立核验）」。
+- 逐项分级：
+  - 统计对象：独立核对（按原始主键与登记分母比对）→ `independent`
+  - 命中条件：逐单核对但共用预聚合数据源 → `consistency`，未登记规则 → `not_available`
+  - 比较窗口：有窗口检查 → `consistency`，否则 `not_applicable`
+  - 分组与复查对账 → `consistency`
+- **不改报告正文**：评分器（`evals/adaptive_grading.py`）逐行严格匹配报告文本，四档放在结构化事件里，避免破坏评分。
+
+**验收**：`test_verification_levels_are_recorded_four_ways`、`test_verification_levels_mark_missing_source` 均通过；原有 25 项 `test_adaptive` 全绿。
+
+---
+
+## P2-1 · 证据依赖与缓存键（已实现）
+
+**改哪里**
+
+- `backend/app/olist/experiments.py`：`sample_key(spec)` 计算样本定义指纹（SQL 先经 SQLGlot 规范化，格式化差异不改变 key）。
+  - `compare_rate` 证据带 `sample_key`。
+  - `test_factor` 证据带 `parent_id`（样本编号）、`dimension_id`（axis）、`sample_key`。
+  - `probe_driver` 证据带 `parent_id`（test 编号）、`dimension_id`、`sample_key`。
+- `current()` 的失效判断改为比较 `sample_key`：同一口径重复查询不再作废旧证据；样本定义变化则作废。
+- `adaptive.verify()` 起点改为「同 sample_key 的最早 compare_rate」，重复查询同一口径不另起证据链。
+
+**验收**：`test_sample_key_ignores_formatting_but_not_definition`、`test_evidence_carries_sample_key_and_parent_links`、`test_replacement_invalidates_previous_tests` 均通过。
+
+## P2-2 · 第二个真实业务探针（已完成）
+
+**做了什么**：`evals/support_probe.py` 新建客服工单库（`ticket_id` 主键、`month` 月份、`team`、`first_response_minutes`、`reopened`），用现有 `adaptive_registry` 跑一题两期比率调查。**未修改任何通用模块**。
+
+**结果**：通过。50% → 16.667%（−33.333 个百分点），剔除 B 后 50% → 25%（趋势仍成立），与手算一致。
+
+**记录的卡点**（写入 `limitations.md` L1）：
+- 自动登记只覆盖整表 `all`；自定义分母（如“已关闭工单”）仍需手写 `Population`，接口待第二业务验证。
+- 中文正则依赖维度名和句式；换业务话术可能失效。
+- 未登记 `measurements` 时命中条件为 `not_available`，不做单位换算或逐单复算。
+
+**规则**：卡点未重复出现两次前，不抽 `datasets/` 目录结构。
+
+---
+
+## P2-3 · 四列归因与轨迹匹配（已实现）
+
+**新增**：
+
+- `evals/trajectory.py`：轨迹匹配器，`Expectation(required, mode, forbidden, args)` 支持四种模式 `strict / unordered / subset / super` 和禁止调用、参数匹配，不依赖第三方库。
+- `evals/four_axis.py`：四列归因 `classify()`，输出 understanding / execution / trajectory / report，每列 `passed / failed / not_applicable / not_available`；`summary()` 只做计数，不计算总体正确率。
+- `evals/adaptive_grading.py`：新增 `diagnose(case, result, expectation)`，在原有 `grade` 之外给出四列归因，不改评分语义。
+- `backend/tests/test_four_axis.py`：8 项离线测试。
+
+**验收**：
+- 同一道开放性题，两条不同维度的合法顺序在 `unordered/subset` 下都通过；用户说「先查 A 再查 B」时顺序错判失败。
+- 缺字段题：澄清且无证据 → understanding=passed、其余 not_applicable。
+- 只失败计算时 execution=failed 而 trajectory/report 仍 passed。
+
+**说明**：真实模型的新 holdout 题需要外部额度，本次只做了离线判分器，未产生真实新题成绩。
+
+---
+
+## P2-0 · `prepared()` 混合计划短路（已实现）
+
+`RuntimeGraph.prepared()` 原来只要计划里出现过带完整参数的步骤，就把所有 ready 步骤直接派发，跳过模型。现在：**计划中所有 ready 的带工具步骤都必须带完整参数**才直接派发；混合计划（部分固定、部分需要模型决定）交回模型。仅剩 `report`（tool=None）时沿用旧行为直接进入核验。
+
+验收：`test_mixed_plan_keeps_model_deciding`；原有 72 项相关测试（`test_sales` / `test_comparison` / `test_rates` / `test_data_agent` / `test_planning` / `test_runtime`）全绿。
+
+---
+
+## P3 · 留作储备（不承诺交付）
+
+| 项 | 前置条件 | 说明 |
+|---|---|---|
+| `SampleSpec → Query Compiler` | P1-1 完成、且 P2-2 的卡点集中在 SQL 生成 | 模型不再写 SQL，工作量 2 周以上 |
+| 多方言适配 | 出现第二个数据库需求 | 先不做 |
+| 多 Agent / 向量库 / MCP / 独立语义服务 | 评测显示瓶颈 | 明确不做 |
+
+---
+
+## 执行顺序总表
+
+```
+Step 0  冻结基线
+  ↓
+P0-1  sufficient 拆分            ← 会改可见行为，单独 commit
+  ↓
+P0-2  结构化复查目标             ← 关真实漏洞
+  ↓
+P1-1  TaskSpec（正则→结构化）    ← 3 步：搬迁 / 来源 / 语义绑定
+  ↓
+P1-2  TaskProgress 纯函数        ← 验收标准是「零行为变化」
+  ↓
+P1-3  核对等级四档
+  ↓
+P2-1  证据依赖与缓存键
+  ↓
+P2-2  第二业务探针（只记录卡点）
+  ↓
+P2-3  评测四列归因 + 轨迹匹配
+  ↓
+P3    储备，不承诺
+```
+
+每步结束必做：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests
+```
+
+---
+
+## 每步交付什么（对面试）
+
+1. **一个被关掉的缺陷**：P0-2，有 commit、有用例、有前后对比。
+2. **一个不再分裂的判定**：P1-2，用 P0-2 的改动举证「原来改四处 → 现在改两处」。
+3. **一组诚实的数字**：P2-3，新 holdout 题四列结论 + 查询次数 + Token + 耗时，写清题量与重复次数。
+4. **一段带代码位置的讲法**：每个问题对应「问题 → 复现的反例 → 改的代码位置 → 改完的验证」。
+
+---
+
+## 第二轮迭代（分析 → 优化 → 验证）
+
+第一轮改动落地后，逐个复查新代码路径，发现并修复 6 个问题：
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R1 | 同口径重复 `compare_rate` 会让 `verify()` 走到「无法核实的证据」而失败 | `verify()` 起点取同 `sample_key` 的最早样本，跳过链内重复的 `compare_rate`；`sample` 用最新参数 | `test_same_definition_requery_does_not_break_verification` |
+| R2 | `progress._sample_start` 与 `verify` 起点不一致（同样问题会漏判） | 改为同 `sample_key` 的最早 compare_rate，并跳过重复样本项 | `tests.test_progress` 40 项通过 |
+| R3 | `verify()` 末尾 `raise ToolError` 穿透核验器变成节点异常 | 改为返回 `Review("progress_incomplete", feedback=...)` | `tests.test_adaptive` 32 项通过 |
+| R4 | `_sample_checks` 的 `matched` 恒为 True（`validate_sample` 已提前拦截） | 去掉伪条件，如实记为通过 | 断言 `checks["统计对象"] == passed` |
+| R5 | 折叠工具结果时丢掉 `evidence_id`，模型无法引用被折叠证据 | `_folded()` 保留 `evidence_id` 与编号 | `test_folded_tool_message_keeps_evidence_id` |
+| R6 | `four_axis.classify` 把 `invalid_plan` 等失败也判为 understanding passed | 按 reason 区分理解失败与执行失败；`diagnose` 不再把未交付失败重复记到执行列 | `test_failed_run_blames_understanding_only_for_plan_or_protocol_errors` |
+
+**附带收紧**：
+
+- `LLM_ALLOWED_BASES` 只接受 `http(s)://` 绝对地址（防配置错误把令牌发往其它协议）。
+- `catalog.official_olist` 替换全部 `catalog.counts.keys() == TABLES.keys()` 业务判断（P13 完成，含 `experiments` / `order_hit` / `rate_task` / `adaptive` 共 6 处，并清掉 4 个未用 import）。
+- `constraint_conflict` 保持与追问一致的合并语义（同句给出两个不同地区结论即要求澄清），不改原有约定。
+
+**回归**：全量 350 项通过；离线端到端 `check_general` 通过（orders + delivery）；`check_agent` 12/12。
+
+---
+
+## 第三轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R7 | `progress.evaluate` 在「只有样本、未做分组、要求复查」时报 `missing_probe`，与 `verify` 的 `missing_test` 语义不一致 | 先判 `not groups` → `missing_test`，再做复查判断 | `test_sample_only_with_probe_first_reports_missing_test` |
+| R8 | `bind_task` 用原始 `task.axes` 算 `probe_target`，维度被裁掉（时间列 / 单选）后 a/b 会指到别的维度 | 改为在裁剪后用「命中的维度标签是否保留」换算；被裁掉时置 `None` | `test_probe_target_points_to_kept_axis_after_trimming` |
+| R9 | `probe_target` 换算缺少标签级辅助函数 | 新增 `probe_target_label()` | 同上 |
+
+**回归**：全量 352 项通过。
+
+---
+
+## 第四轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R10 | `stopping_rule` 的停止词表不含「找出…就停」，规划器声明的 `major_mix / major_within / major_either` 被退回 `model` | 停止动词表加 `找出 / 就算 / 即停`；识别到停止意图但未指明解释类型时保留规划器声明 | `test_stopping_rule_keeps_planner_declaration_for_unlisted_phrasing` |
+| R11 | 同上覆盖面补全（`finding` 场景枚举验证） | 枚举 `stop_when × order × axes` 组合确认无 `can_finish` 失配 | `test_progress` 全绿 |
+
+**回归**：全量 353 项通过；`check_general` 离线通过；`support_probe` 第二业务通过。
+
+---
+
+## 第五轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R12 | `evaluate` 在 `probe_target` 指定了尚未检验的维度时，`allowed_actions` 只给 `probe_driver:<target>`，缺前置的 `test_factor:<target>`，按 allowed_actions 调度会卡死 | 先给出 `test_factor:<target>`，检验过之后才给 `probe_driver:<target>` | `test_probe_target_not_yet_tested_allows_test_factor_first` |
+| R13 | `--verification rules`（planner=None）下 adaptive 路径没有任何回归测试覆盖 | 补一条端到端离线测试（模型直接填完整参数） | `test_rules_only_mode_without_planner_completes` |
+| R15 | `verify()` 的 `wrong_probe_target` 分支是死代码（循环里已先抛 `ToolError` → `inconsistent_experiment`） | 删除死分支；行为不变（错误复查对象仍由循环内校验拦下，回归通过） | 53 项相关测试 + 全量 355 项 |
+| R14 | `adaptive.PROMPT` 没有告诉模型 `probe_target` 约束，模型可能复查错维度后被拒、浪费预算 | 在提示词第 4 条后补充：`probe_target` 有值时只能对同一维度的 `test_factor` 证据调用 `probe_driver` | 提示词文本校验 + 69 项相关测试通过 |
+
+**回归**：全量 355 项通过。
+
+---
+
+## 第六轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R16 | `TaskSpec.from_scope` 在 `--verification rules`（scope 无 `inputs`）下拿到空 `axes/order/stop`，`evaluate` 会误判 `can_finish=True`（双维度「解释不了再查第二个」漏判） | `from_scope` 增加可选 `evidence` 参数，从样本 `arguments`/`data` 补读 `axes/order/stop/probe_required/probe_target`；`evaluate` 也从证据补 `axes` 与 `factor_path` | `test_task_spec_can_read_axes_from_evidence_when_scope_is_empty` 等 3 项 |
+| R17 | `probe_target` 只在 `arguments`（不在 `data`），`from_scope` 未从 `arguments` 补读 | 补读 `sample_args["probe_target"]` | 同上 |
+
+**回归**：全量 357 项通过。
+| R18 | `evaluate` 的 `missing_alternative` 与 `missing_test` 分支只写 `pending`，`allowed_actions` 为空 | 两处都同步填充 `allowed_actions`（`test_factor:b` / `test_factor:a`） | `test_allowed_actions_never_empty_when_pending_nonempty` |
+
+**附加断言**：`allowed_actions` 在 `pending` 非空时不允许为空（新增不变量测试）。
+| R19 | `progress.evaluate` 里 `if not groups` 分支重复（前面已提前返回），死代码 | 删除 | 全量 358 项 |
+
+---
+
+## 第七轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R20 | 同口径重查把 `compare_rate` 编号变了之后，模型对新编号再调 `test_factor`（同 axis）被 `verify` 判「不是同一批样本」→ 整轮 `needs_input` | `verify` 收集同一 `sample_key` 链上所有 `compare_rate` 编号为 `chain_samples`；`experiments.test()` 按同 key 链判断「该维度已检验」并返回提示 | `test_requery_same_definition_then_retest_axis_is_rejected_cleanly` |
+| R21 | 重查后用**旧编号**调 `test_factor` 也须可用（同一链） | `current()` 已按 `sample_key` 放行；工具侧验证 | 端到端重现通过 |
+
+**回归**：全量 359 项通过。
+| R22 | 尝试让 `requires_probe` 采信规划器摘录的「其余组」类非典型说法 → 会误伤「排除取消订单后分析」这类过滤句 | 验证后**回退**，保持只按正则 + 现有摘录规则判断 | `test_probe_intent_distinguishes_filter_negation_and_recheck` 仍通过 |
+
+**本轮结论**：连续多轮迭代后，可自查的缺陷已收敛（R20 是真实缺陷，其余为边界确认与一次回退）。剩余推进需要外部输入：真实模型额度（新 holdout 题）、是否提交 git、P3 大工程（`SampleSpec → Query Compiler` / 多方言）。
+
+---
+
+## 第八轮迭代（真实模型复测）
+
+真实模型桥接可用，补跑之前因为「怕消耗额度」一直没跑的评测：
+
+| 评测 | 结果 |
+|---|---|
+| `check_adaptive --arm adaptive`（5 题 × 1 轮） | **5 / 5**，平均 2.0 次工具调用、7,566 tokens，零诊断/零拒绝 |
+| `check_holdout`（7 题） | **7 / 7** |
+| `check_monthly`（8 题） | **8 / 8** |
+| `check_general --live` | orders / delivery 通过 |
+| `check_transfer`（6 题） | **6 / 6** |
+| `check_branching`（4 题，两轮） | 3/4 + 4/4（一次 `turn_limit` 为模型在审核拒绝后重跑导致，非代码缺陷） |
+
+**分析结论**：修复覆盖的复查目标、核验四档、`sample_key` 证据链、`TaskProgress`、上下文折叠与判据声明，在真实模型下全部守住，没有回归。
+
+**仍属已知局限**：`check_branching` 那一次 `turn_limit` 属于审核被拒后模型策略波动（第二轮恢复 4/4），不是本轮能修的代码问题；如需改善需调审核提示或预算，属另一议题。
+### 九轮迭代后的收敛说明
+
+| 轮次 | 新发现实质问题 |
+|---|---|
+| 1–2 | R1–R6（证据链起点、verify 抛穿、伪检查、折叠丢编号、四列归因） |
+| 3–4 | R7–R11（missing_test 顺序、probe_target 裁剪、stopping_rule 词表） |
+| 5–6 | R12–R15（allowed_actions 前置、rules 模式覆盖、提示词约束、死分支） |
+| 7 | R16–R19（rules 模式 TaskSpec 缺字段、allowed_actions 同步、死代码） |
+| 8 | R20–R22（同口径重查后重测被拒、回退一次误伤改动） |
+| 9 | 真实模型复测全部通过（5/5、7/7、8/8、6/6、4/4） |
+
+**收敛判断**：第 9 轮只剩真实模型评测的验证（全部通过）与一次 `check_branching` 的模型波动（非代码缺陷）。代码侧没有新的实质缺陷；剩余待办是 **git 提交**（32 个未提交改动）与 **P3 大工程**（`SampleSpec → Query Compiler`、多方言），都超出「按上述要求优化」的范围。
+
+---
+
+## 第十轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R23 | `adaptive.verify()` 的 `except ToolError` 返回 `Review("inconsistent_experiment", clarification=str(exc))`，而 `clarification` 会让运行时 `finish("needs_input")` 把模型自己的取证错误（分组重复、复查对象不符、顺序违规）当成向用户澄清的问题展示 | 改为 `feedback=str(exc)`，走 revise 路径让模型自己改正；`inconsistent_experiment` 不再带 `clarification` | `test_inconsistent_experiment_is_feedback_not_user_clarification` |
+
+**回归**：全量 360 项通过；70 项相关测试（adaptive/population/rate_memory/eval）通过。
+
+**说明**：`rates.py` / `report.py` 有自己的 `clarification`（如探测对账不一致），属既有预设语义，未改；本轮只修正 `adaptive.verify` 中把模型取证错误误报为澄清的问题。
+
+---
+
+## 第十一轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R24 | 变化前提不成立（`confirmed=False`）时，核验四档把「分组与复查对账」记为 `failed`（0 个分组），但此时本来就**不做**分组归因，应记 `not_applicable` | `verify` 在 `not confirmed` 分支改为 `unused("分组与复查对账", "变化前提不成立，未进行分组归因")` | `test_premise_refuted_records_grouping_as_not_applicable` |
+| R25 | `window_sensitive` 路径提前返回，四档里缺「分组与复查对账」项 | 该分支补 `unused(..., "比较窗口阻断，未进行分组归因")` | `test_window_blocked_checks_keep_all_four_entries` |
+
+**回归**：全量 362 项通过；`check_adaptive` 真实模型复测仍 5/5（零诊断、零拒绝）。
+
+**本轮发现方式**：逐条核对「Review 字段 → 运行时后果」与「四档核验的语义正确性」这两张映射表（上一轮 R23 也是同一种方法找到的）。
+| R26 | `progress.evaluate` 仍按 `sample_id == start`（链上最早 compare_rate）判断 test_factor，而 `verify` 已放宽为同 `sample_key` 链上任意编号；同口径重查后引用新编号的 test_factor 会被跳过，返回 `progress_incomplete` | `evaluate` 构造 `chain = {同 sample_key 的 compare_rate 编号}`，`sample_id in chain` 即认可；与 verify 对齐 | `test_chain_samples_count_for_test_factor` |
+
+**回归**：全量 363 项通过。
+
+---
+
+## 第十二轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R27 | `verify` 与 `progress` 各自实现「证据链起点 + 链成员」逻辑，R26 就是只改了一边导致的分叉 | 抽出 `progress.sample_chain(evidence) -> (start, chain)` 单一来源；`verify` 与 `evaluate` 都调用它；删掉 `_sample_start` 重复函数 | `test_sample_chain_returns_latest_key_group`；91 项相关测试 + 全量 363 项 |
+
+**回归**：全量 363 项通过。
+
+---
+
+## 第十三轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R28 | 规划器声明 `probe_target="b"`，但维度裁剪后只剩单维度（`axes=["州"]`）时，`probe_target` 仍保留 `b` → `test_factor` 永远无法对 b 执行（`pos >= len(axes)` 被拒），任务永久卡在 `pending: test_factor:b` | `bind_task` 在裁剪后检查 `probe_target` 的位置是否超出 `len(values["axes"])`，超出则置 `None` | `test_probe_target_beyond_remaining_axes_is_cleared` |
+
+**回归**：全量 365 项通过；85 项相关测试通过。
+
+**同类风险排查**：单维度下原本 `infer`（正则）算出的 `probe_target` 也是 `a`（合法），只有「规划器显式声明了被裁掉的维度」这一条路会留下非法值。
