@@ -40,7 +40,7 @@ class Review:
     facts: tuple[dict, ...] = ()
     sources: tuple[tuple[int, ...], ...] = ()
     clarification: str = ""
-
+    checks: tuple[dict, ...] = ()
 
 type Verifier = Callable[[dict, list[dict], set[str]], Review]
 type Schedule = Callable[[dict, list[dict], set[str]], list[dict]]
