@@ -9,9 +9,12 @@ from typing import Protocol
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from app.models.client import ModelError
 from app.models.usage import UsageSink
 from app.tools.base import NeedsInput
 from app.tools.registry import InvalidPlan, InvalidVerdict, MalformedVerdict, RepairablePlan, ToolRegistry
+
+from app.context.history import fold_tool_messages
 
 from .budget import Budget
 from .checkpoint import CheckpointError, restore, snapshot
@@ -30,7 +33,7 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
                        budget: Budget, *, stage: str = "agent",
                        messages: list[dict] | None = None) -> tuple[dict, list[Call]]:
     structured = stage != "agent"
-    messages = messages if structured else list(state.messages)
+    messages = messages if structured else fold_tool_messages(state.messages, budget.max_context_chars)
     state.turns += 1
     state.emit("turn.started", stage=stage)
     state.emit("model.started", stage=stage, message_count=len(messages))
@@ -49,8 +52,12 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
     except asyncio.CancelledError:
         kind = "model.cancelled"
         raise
+    except ModelError as exc:
+        message = str(exc)
+        raise
     finally:
-        state.emit(kind, stage=stage, duration_ms=round((monotonic() - started) * 1000))
+        state.emit(kind, stage=stage, duration_ms=round((monotonic() - started) * 1000),
+                   **({} if kind != "model.failed" else {"message": locals().get("message", "")}))
         if kind != "model.succeeded" or not response[1]:
             state.emit("turn.finished", stage=stage, batch_size=0, code=kind)
 
@@ -189,8 +196,16 @@ class RunGraph:
         self.state.emit(event, revision=p.version, steps=visible, **details)
 
     def prepared(self) -> bool:
-        """业务调度器提供完整参数时，直接派发满足依赖的调用，不让模型重新填参。"""
-        return any("arguments" in step for step in self.progress.steps)
+        """调度器能完全确定下一步时直接派发，不再询问模型。
+
+        沿用旧语义：计划里出现过带 arguments 的步骤即视为调度器接管。
+        但混合计划（部分固定、部分需要模型决定）交回模型，避免跳过自主选择。
+        """
+        steps = self.progress.steps
+        if not any("arguments" in step for step in steps):
+            return False
+        ready_tools = [step for step in steps if step.get("tool") and step.get("status") == "ready"]
+        return all("arguments" in step for step in ready_tools)
 
     def step_policy(self) -> Policy:
         """前置条件不足的工具不向模型开放。修订后只补缺口，权限不得超过原授权。"""
@@ -351,7 +366,10 @@ class RunGraph:
                 p.gaps.append(review.code)
         if review.answer:
             self.refresh_steps("plan.completed")
-            state.emit("verification.passed", code=review.code, fact_sources=review.sources)
+            detail = {"code": review.code, "fact_sources": review.sources}
+            if review.checks:
+                detail["checks"] = review.checks
+            state.emit("verification.passed", **detail)
             return self.finish("completed", "answered", review.answer)
         state.emit("verification.failed", code=review.code)
         if review.clarification:

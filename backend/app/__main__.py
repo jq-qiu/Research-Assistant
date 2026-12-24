@@ -115,6 +115,8 @@ async def main() -> int:
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
     parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
     parser.add_argument("--max-tokens", type=int, default=Budget.max_tokens, help="每轮模型输出上限")
+    parser.add_argument("--max-context-chars", type=int, default=Budget.max_context_chars,
+                        help="单次运行内工具消息总字符上限，超出时最早的结果被折叠")
     parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
     parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
     args = parser.parse_args()
@@ -142,7 +144,8 @@ async def main() -> int:
         filters[column] = value.strip()
     try:
         budget = Budget(max_turns=args.max_turns, max_calls=args.max_calls,
-                        timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout)
+                        timeout=args.timeout, max_tokens=args.max_tokens, tool_timeout=args.tool_timeout,
+                        max_context_chars=args.max_context_chars)
         hybrid = args.verification == "hybrid"
         if args.mode == "olist":
             from app.olist.agent import PROMPT, olist_registry

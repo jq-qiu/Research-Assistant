@@ -41,6 +41,55 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         agent = Agent(self.model, self.registry, "系统提示", Budget(**limits), policy)
         return await agent.run("测试问题", on_event=self.events.append)
 
+    async def test_mixed_plan_keeps_model_deciding(self):
+        from app.runtime.loop import RunGraph, Progress
+        from app.runtime.state import State
+
+        state = State([{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], lambda e: None)
+        runner = RunGraph(state, self.model, self.registry, Policy(), Budget())
+        runner.progress = Progress("q", [])
+        runner.progress.steps = [
+            {"id": "s1", "tool": "read", "arguments": {"value": 1}, "status": "ready"},
+            {"id": "s2", "tool": "read", "status": "ready"},
+        ]
+        self.assertFalse(runner.prepared())
+        runner.progress.steps = [
+            {"id": "s1", "tool": "read", "arguments": {"value": 1}, "status": "ready"},
+            {"id": "s2", "tool": "read", "arguments": {"value": 2}, "status": "ready"},
+        ]
+        self.assertTrue(runner.prepared())
+        runner.progress.steps = [{"id": "s3", "tool": None, "status": "ready"}]
+        self.assertFalse(runner.prepared())
+
+    def test_folded_tool_message_keeps_evidence_id(self):
+        from app.context.history import fold_tool_messages
+        msgs = [
+            {"role": "system", "content": "s"},
+            {"role": "tool", "content": json.dumps({"ok": True, "evidence_id": 7, "data": {"x": "x" * 300}})},
+        ]
+        out = fold_tool_messages(msgs, 80)
+        payload = json.loads(out[1]["content"])
+        self.assertEqual(payload["evidence_id"], 7)
+        self.assertIn("7", payload["summary"])
+        self.assertNotIn("xxxx", out[1]["content"])
+
+    async def test_large_tool_results_fold_oldest_first(self):
+        self.read.return_value = Output("计算完成", {"result": "x" * 400})
+        result = await self.run_case(batch(call("a", '{"value":1}')), batch(call("b", '{"value":2}')),
+                                     batch(call("c", '{"value":3}')), FINAL,
+                                     max_context_chars=600, max_calls=6)
+        self.assertEqual(result.status, "completed")
+        last_messages = self.model.chat.await_args_list[-1].args[0]
+        tool_messages = [m for m in last_messages if m["role"] == "tool"]
+        self.assertEqual(len(tool_messages), 3)
+        # 最早的两条被折叠，最近一条保持完整内容。
+        self.assertIn("较早的工具结果已折叠", tool_messages[0]["content"])
+        self.assertNotIn("较早的工具结果已折叠", tool_messages[-1]["content"])
+        self.assertIn("xxxx", tool_messages[-1]["content"])
+        # 证据本身不被折叠。
+        self.assertEqual(len(result.evidence), 3)
+        self.assertEqual(result.evidence[0]["data"]["result"], "x" * 400)
+
     def test_duplicate_registration_rejected(self):
         with self.assertRaises(ValueError):
             self.registry.register(Tool("read", "另一个工具", Params, self.read))
