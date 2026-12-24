@@ -194,3 +194,67 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
         async with self.client(respond) as client:
             with self.assertRaisesRegex(ModelError, "截断"):
                 await client.chat([{"role": "user", "content": "查询"}], max_tokens=500)
+
+    async def test_non_transport_request_errors_become_model_error(self):
+        # RequestError 里不属于 TransportError 的成员（DecodingError 等）不能原样抛给运行时。
+        for exc in (httpx.DecodingError("bad body"), httpx.TooManyRedirects("loop")):
+            with self.subTest(exc=type(exc).__name__):
+                def respond(request, error=exc):
+                    raise error
+
+                async with self.client(respond) as client:
+                    with self.assertRaises(ModelError) as failure:
+                        await client.chat([])
+                self.assertNotIsInstance(failure.exception, httpx.HTTPError)
+
+    async def test_transient_errors_retry_then_succeed(self):
+        seen = []
+
+        def respond(request):
+            seen.append(1)
+            if len(seen) == 1:
+                return httpx.Response(502)
+            if len(seen) == 2:
+                return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "可恢复"}}]})
+
+        async with self.client(respond) as client:
+            content = await client.chat([{"role": "user", "content": "查询"}])
+        self.assertEqual(content["content"], "可恢复")
+        self.assertEqual(len(seen), 3)
+
+    async def test_permanent_error_is_not_retried(self):
+        seen = []
+
+        def respond(request):
+            seen.append(1)
+            return httpx.Response(400)
+
+        async with self.client(respond) as client:
+            with self.assertRaisesRegex(ModelError, "HTTP 400"):
+                await client.chat([])
+        self.assertEqual(len(seen), 1)
+
+    async def test_retry_stops_after_limit_and_reports_last_error(self):
+        seen = []
+
+        def respond(request):
+            seen.append(1)
+            return httpx.Response(503)
+
+        async with self.client(respond) as client:
+            with self.assertRaisesRegex(ModelError, "HTTP 503"):
+                await client.chat([])
+        self.assertEqual(len(seen), 3)  # 首次请求 + 2 次重试
+
+    async def test_explicit_chat_base_whitelist_allows_other_endpoints(self):
+        self.env.write_text(self.env.read_text(encoding="utf-8").replace(
+            "http://127.0.0.1:8790/v1", "http://host.docker.internal:8791/v1"), encoding="utf-8")
+        async with self.client(lambda _: self.fail("未加入白名单不应发送")) as client:
+            with self.assertRaisesRegex(ModelError, "允许列表"):
+                await client.chat([])
+        self.env.write_text(self.env.read_text(encoding="utf-8") +
+                            "LLM_ALLOWED_BASES=http://host.docker.internal:8791/v1\n", encoding="utf-8")
+        async with self.client(lambda _: httpx.Response(
+                200, json={"choices": [{"message": {"content": "已切换"}}]})) as client:
+            self.assertEqual((await client.chat([]))["content"], "已切换")

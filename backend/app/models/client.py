@@ -1,5 +1,6 @@
 """调用本机 WorkBuddy 对话服务与硅基流动检索服务。"""
 
+import asyncio
 import math
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ from .usage import TokenUsage, UsageSink
 
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+DEFAULT_CHAT_BASE = "http://127.0.0.1:8790/v1"
+# 只有临时性失败值得重试；400/401 之类重试也不会改变结果。
+_RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
 class ModelError(RuntimeError):
@@ -18,8 +22,13 @@ class ModelError(RuntimeError):
 
 
 class ModelClient:
-    def __init__(self, env_file: Path = ENV_FILE, *, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, env_file: Path = ENV_FILE, *, transport: httpx.AsyncBaseTransport | None = None,
+                 retries: int = 2, backoff: float = 1.0):
+        if retries < 0:
+            raise ValueError("重试次数不能为负")
         self._env = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
+        self._retries = retries
+        self._backoff = backoff
         self._http = httpx.AsyncClient(
             transport=transport, timeout=httpx.Timeout(90, connect=10),
             trust_env=False, follow_redirects=False,
@@ -57,29 +66,71 @@ class ModelClient:
         # 两个服务只接收各自的凭据，禁止配置错误将令牌发往其他地址。
         if endpoint == "chat/completions":
             base = self._get("LLM_BASE_URL").rstrip("/")
-            if base != "http://127.0.0.1:8790/v1":
-                raise ModelError("对话服务必须指向本机 WorkBuddy 桥接")
+            allowed = self._allowed_chat_bases()
+            if base not in allowed:
+                raise ModelError(f"对话服务地址不在允许列表：{base}")
             key = self._bridge_token()
         else:
             base = self._get("SILICONFLOW_BASE_URL").rstrip("/")
             if base != "https://api.siliconflow.cn/v1":
                 raise ModelError("检索服务地址与硅基流动不匹配")
             key = self._get("SILICONFLOW_API_KEY")
+        response = await self._send(endpoint, base, key, body)
         try:
-            response = await self._http.post(
-                f"{base}/{endpoint}", json=body, headers={"Authorization": f"Bearer {key}"}
-            )
-            response.raise_for_status()
             payload = response.json()
-        except httpx.HTTPStatusError as exc:
-            raise ModelError(f"{endpoint} 返回 HTTP {exc.response.status_code}") from None
-        except httpx.RequestError:
-            raise ModelError(f"{endpoint} 连接失败或超时") from None
         except ValueError:
             raise ModelError(f"{endpoint} 配置或返回格式无效") from None
         if not isinstance(payload, dict):
             raise ModelError(f"{endpoint} 未返回对象")
         return payload
+
+    def _allowed_chat_bases(self) -> set[str]:
+        # 默认只允许本机桥接；容器或其它兼容端点用逗号分隔显式加入白名单。
+        # 白名单只接受 http(s) 绝对地址，防止配置错误把桥接令牌发往其它协议。
+        extra = self._env.get("LLM_ALLOWED_BASES") or os.environ.get("LLM_ALLOWED_BASES")
+        allowed = {DEFAULT_CHAT_BASE}
+        for item in (extra or "").split(","):
+            base = item.strip().rstrip("/")
+            if base and base.startswith(("http://", "https://")):
+                allowed.add(base)
+        return allowed
+
+    async def _send(self, endpoint: str, base: str, key: str, body: dict) -> httpx.Response:
+        attempt = 0
+        while True:
+            try:
+                response = await self._http.post(
+                    f"{base}/{endpoint}", json=body, headers={"Authorization": f"Bearer {key}"}
+                )
+                response.raise_for_status()
+                return response
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status not in _RETRY_STATUS or attempt >= self._retries:
+                    raise ModelError(f"{endpoint} 返回 HTTP {status}") from None
+                await self._wait(attempt, exc.response.headers.get("Retry-After"))
+                attempt += 1
+            except httpx.TransportError:
+                # 连接失败、超时和连接重置都属临时故障；超时不区分读写方向。
+                if attempt >= self._retries:
+                    raise ModelError(f"{endpoint} 连接失败或超时") from None
+                await self._wait(attempt, None)
+                attempt += 1
+            except httpx.RequestError:
+                # RequestError 中不属于 TransportError 的成员（DecodingError、
+                # TooManyRedirects 等）不重试，但必须归一成 ModelError，不能原样抛给运行时。
+                raise ModelError(f"{endpoint} 请求失败或响应无法解码") from None
+            except ValueError:
+                raise ModelError(f"{endpoint} 配置或返回格式无效") from None
+
+    async def _wait(self, attempt: int, retry_after: str | None) -> None:
+        delay = self._backoff * (2 ** attempt)
+        if retry_after:
+            try:
+                delay = max(delay, float(retry_after))
+            except ValueError:
+                pass
+        await asyncio.sleep(min(delay, 20.0))
 
     async def chat(
         self, messages: list[dict], *, tools: list[dict] | None = None,
