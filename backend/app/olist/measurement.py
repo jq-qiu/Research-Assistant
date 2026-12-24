@@ -5,7 +5,7 @@ from fractions import Fraction
 import re
 
 from sqlglot import exp
-from sqlglot.optimizer.scope import traverse_scope
+from sqlglot.lineage import lineage
 
 from app.tools.base import NeedsInput, ToolError
 
@@ -91,19 +91,28 @@ class MeasurementRule:
     def audit_sql(self):
         return audit_sql(self.table, self.entity, self.field, self.op, self.value)
 
-    def validate(self, query):
+    def matches_source(self, root, column):
+        # SQLGlot 负责跨查询追踪。中间层只允许原列透传和改名，不能提前聚合或替换值。
+        for node in root.walk():
+            if isinstance(node.expression, exp.Table):
+                return (node.expression.name.casefold() == self.table.casefold()
+                        and column.name.casefold() == self.field.casefold())
+            if node is not root:
+                column = node.expression.unalias()
+            if len(node.downstream) != 1 or not isinstance(column, exp.Column):
+                return False
+        return False
+
+    def validate(self, query, catalog):
         actual = predicate(query.selects[2].unalias())
         if not actual:
             raise ToolError("请把 hit 写成登记字段与数字门槛的比较，或对应的 0/1 CASE 表达式。")
         op, value, expression = actual
         column, scale, offset = linear(expression)
-        sources = {alias.lower(): value for alias, value in traverse_scope(query)[-1].selected_sources.items()}
-        source = sources.get(column.table.lower(), (None, None))[1] if column is not None and column.table else None
-        if column is not None and not column.table and len(sources) == 1:
-            source = next(iter(sources.values()))[1]
-        if (column is None or column.name.lower() != self.field.lower() or not isinstance(source, exp.Table)
-                or source.name.lower() != self.table.lower()):
-            raise ToolError(f"{self.label}必须直接读取登记字段 {self.table}.{self.field}，请核对来源并标明表别名。")
+        schema = {table: dict.fromkeys(columns, "UNKNOWN") for table, columns in catalog.column_names().items()}
+        root = lineage("hit", query, dialect="sqlite", schema=schema, validate_qualify_columns=True)
+        if not self.matches_source(root, column):
+            raise ToolError(f"{self.label}需来自登记字段 {self.table}.{self.field}，中间查询只能透传或改名。")
         if scale < 0:
             op = REVERSE[op]
         if not scale or (op, (Fraction(value)-offset)/scale) != (self.op, self.value):

@@ -64,6 +64,27 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
                     await self.compare_sql(sql)
             run.assert_not_called()
 
+    async def test_lineage_distinguishes_renaming_from_replacing_a_column(self):
+        source = """WITH raw AS (SELECT id, opened_month, team, response_seconds AS elapsed FROM ticket),
+                    named AS (SELECT id, opened_month, team, elapsed AS duration FROM raw)
+                    SELECT opened_month AS period,id AS entity,duration>120 AS hit,team AS a FROM named"""
+        for expression in ["resolution_seconds", "response_seconds + 1", "MAX(response_seconds)"]:
+            with self.subTest(expression=expression), patch("app.olist.experiments.execute_sql") as run:
+                with self.assertRaises(ToolError):
+                    await self.compare_sql(source.replace("response_seconds", expression))
+                run.assert_not_called()
+        result = await self.compare_sql(source)
+        self.assertEqual([r[2] for r in result.data["rows"]], [1, 3])
+        self.assertEqual(result.data["measurement_check"]["field"], "ticket.response_seconds")
+
+    async def test_lineage_resolves_unique_columns_but_blocks_ambiguous_joins(self):
+        unqualified = SQL.replace("t.response_seconds", "response_seconds")
+        with patch("app.olist.experiments.execute_sql") as run, self.assertRaises(ToolError):
+            await self.compare_sql(unqualified + " JOIN ticket other ON t.id=other.id")
+        run.assert_not_called()
+        result = await self.compare_sql(unqualified + " JOIN (SELECT id FROM ticket) other ON t.id=other.id")
+        self.assertEqual([r[2] for r in result.data["rows"]], [1, 3])
+
     async def test_a_wrong_join_cannot_swap_hits_when_group_totals_stay_equal(self):
         wrong = ("SELECT t.opened_month AS period,t.id AS entity,u.response_seconds>120 AS hit,t.team AS a "
                  "FROM ticket t JOIN ticket u ON u.id=CASE t.id WHEN 3 THEN 4 WHEN 4 THEN 3 ELSE t.id END")
