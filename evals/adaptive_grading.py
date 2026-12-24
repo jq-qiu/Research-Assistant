@@ -148,3 +148,24 @@ def check_delivery(case, result):
         if not any(re.fullmatch(r"\s*·\s*".join(fields), line.strip()) for line in lines):
             return "交付数字无法在报告中逐行核对"
     return ""
+
+
+def diagnose(case, result, expectation=None):
+    """在 grade 之外给出四列归因，不改动原有评分语义。
+
+    grade 为空表示这道题通过；diagnose 进一步把失败拆到理解/计算/路径/报告。
+    """
+    from four_axis import classify
+    from trajectory import Expectation
+
+    error = grade(case, result)
+    if expectation is None:
+        expectation = Expectation(tuple(""), "unordered")
+    report = (lambda r: grade(case, r))
+    columns = classify(result, expectation if expectation.required else None,
+                       expected_value=None, report_check=report)
+    if error and result.status == "completed":
+        # 已交付但报告内容通不过评分：失败归到报告列，执行与理解不背锅。
+        columns["report"] = {"result": "failed", "detail": error}
+    # 未交付完成时的失败由 classify 的依据分别落到 understanding / report，不重复归因到执行列。
+    return columns
