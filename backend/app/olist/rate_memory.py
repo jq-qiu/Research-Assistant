@@ -73,6 +73,9 @@ def follow_rate(question: str, previous: dict, *, populations: dict[str, Populat
                 return None
             changes[key] = value
     probe = changes.pop("probe", probe)
+    if not probe:
+        # 取消复查时目标维度也不再有意义，清掉避免误读。
+        task["probe_target"] = None
     task.update(changes)
 
     # 分散的比较语句整体解析，避免把多个调查当作目标月的依次覆盖。

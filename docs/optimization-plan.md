@@ -400,3 +400,20 @@ cd backend
 **回归**：全量 365 项通过；85 项相关测试通过。
 
 **同类风险排查**：单维度下原本 `infer`（正则）算出的 `probe_target` 也是 `a`（合法），只有「规划器显式声明了被裁掉的维度」这一条路会留下非法值。
+
+---
+
+## 第十五轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R30 | 用户说「不用复查」后 `probe_target` 仍残留（`carry.probe=False` 使复查不触发，但字段值留着会误读） | `follow_rate` 在 `probe` 为假时把 `task["probe_target"]` 清为 `None` | `test_rate_memory` 断言 `probe_target is None` |
+
+**回归**：全量 366 项通过。
+
+**本轮核查**（未发现问题、已确认的项）：
+- `verify` 的「未知证据类型」分支只对真实不在白名单的工具触发，`adaptive_registry` 只注册 4 个工具，正常链路不触发
+- 重复 `compare_rate` 后报告引用编号与 `sources` 对应一致（同 `sample_key` 同数据）
+- `probe_target` 在 `verify`（用 args）与 `progress`（args 或 task 兜底）两种模式下取值一致
+- `_sample_checks` 的 checks 与 verify 最终 checks 无重复
+- `official_olist` 已覆盖所有业务判断，`agent.py` 中 `catalog.counts` 仅用于统计表数量
