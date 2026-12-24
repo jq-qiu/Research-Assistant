@@ -2,6 +2,8 @@
 
 import asyncio
 from dataclasses import asdict, replace
+from hashlib import sha256
+import json
 import re
 from typing import Literal
 
@@ -16,7 +18,7 @@ from app.tools.base import Arguments, EvidenceContext, MissingEvidence, NeedsInp
 from .agent import execute_sql
 from . import coverage
 from .amounts import amount_problem
-from .catalog import Catalog, TABLES
+from .catalog import Catalog
 from .hit_condition import check_threshold
 from .order_hit import CountRule, order_count
 from .measurement import MeasurementRule, measurement_rule
@@ -98,10 +100,12 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
             raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
                             f"{', '.join(expected)}。保留两期筛选，修正别名或维度数量后重试。")
         count_rule = count_rule or measurement_rule(catalog, spec, question)
-        if not isinstance(count_rule, MeasurementRule):
+        if isinstance(count_rule, MeasurementRule):
+            count_rule.validate(tree, catalog)
+        else:
             check_threshold(question, spec.hit_definition, tree.selects[2].unalias())
-        if count_rule:
-            count_rule.validate(tree)
+            if count_rule:
+                count_rule.validate(tree)
         for pos, (label, item) in enumerate(zip(spec.axes, tree.selects[3:], strict=True)):
             column = item.unalias()
             fields = {c.name.lower() for c in find_all_in_scope(item, exp.Column)}
@@ -116,7 +120,7 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
         sql = spec.sql.strip().removesuffix(";") + "\n"
     except (SqlglotError, RecursionError, ValueError) as exc:
         raise ToolError("样本 SQL 无法解析，请简化为一个 SQLite SELECT。") from exc
-    if set(catalog.counts) == set(TABLES) and (problem := amount_problem({"sql": sql})):
+    if catalog.official_olist and (problem := amount_problem({"sql": sql})):
         raise ToolError(problem)
     return sql
 
@@ -124,13 +128,34 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
 def current(evidence, index, kind):
     if not 1 <= index <= len(evidence) or evidence[index-1]["name"] != kind:
         raise MissingEvidence("请引用本轮已成功返回的对应证据编号。")
-    if any(e["name"] == "compare_rate" for e in evidence[index:]):
-        raise MissingEvidence("样本口径已更新，请使用最新的汇总和分组证据。")
+    # 后出现的样本只有在 sample_key 不同时才作废旧证据；重复查询同一口径不影响。
+    later = [e for e in evidence[index:] if e["name"] == "compare_rate"]
+    if later:
+        old_key = evidence[index-1]["data"].get("sample_key")
+        new_key = later[-1]["data"].get("sample_key")
+        if old_key is None or new_key != old_key:
+            raise MissingEvidence("样本口径已更新，请使用最新的汇总和分组证据。")
     return evidence[index-1]
 
 
 def totals(meta: dict) -> list:
     return [r[:3] for r in meta["rows"]]
+
+
+def sample_key(spec: "Sample") -> str:
+    """样本定义的关键参数指纹。与计划版本无关，只反映数据范围是否变化。"""
+    try:
+        normalized = parse_one(spec.sql, read="sqlite").sql(dialect="sqlite")
+    except (SqlglotError, RecursionError, ValueError):
+        normalized = spec.sql
+    payload = {
+        "population": spec.population,
+        "periods": spec.periods,
+        "buyer_state": spec.buyer_state,
+        "hit_definition": spec.hit_definition,
+        "sql": normalized,
+    }
+    return sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def consistent(rows, groups):
@@ -177,7 +202,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
             if spec.buyer_state != (state[1].upper() if state else None):
                 raise ToolError("买家州筛选与用户要求不符。")
         if spec.buyer_state:
-            if catalog.counts.keys() != TABLES.keys():
+            if not catalog.official_olist:
                 raise NeedsInput("这份数据未登记买家州筛选。")
             condition = ("o.customer_id IN (SELECT customer_id FROM customers "
                          f"WHERE customer_state='{spec.buyer_state}')")
@@ -193,6 +218,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         fact["factor_path"] = asdict(path)
         fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
+        fact["sample_key"] = sample_key(spec)
         fact["probe_required"] = probe_required
         fact["metric"] = spec.metric
         fact["hit_definition"] = spec.hit_definition
@@ -218,7 +244,19 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
             raise ToolError("比较窗口影响结论，暂停整月归因。请先核实数据截止时间。")
         if not matches(sample["arguments"], rows):
             raise ToolError("变化前提不成立，停止调查。")
-        tests = [e for e in ctx.evidence[args.sample_id:] if e["name"] == "test_factor"]
+        # 同一口径的重复汇总视为同一条证据链：链内已检验过的维度不再重复检验。
+        key = sample["data"].get("sample_key")
+        if key is None:
+            chain = args.sample_id
+            tests = [e for e in ctx.evidence[args.sample_id:] if e["name"] == "test_factor"]
+        else:
+            chain = next((i for i, e in enumerate(ctx.evidence, 1)
+                          if e["name"] == "compare_rate" and e["data"].get("sample_key") == key
+                          and i <= args.sample_id), args.sample_id)
+            tests = [e for e in ctx.evidence[chain-1:] if e["name"] == "test_factor"
+                     and e["arguments"].get("sample_id") in {
+                         i for i, x in enumerate(ctx.evidence, 1)
+                         if x["name"] == "compare_rate" and x["data"].get("sample_key") == key}]
         tested = {e["arguments"]["axis"] for e in tests}
         path = FactorPath(**sample["data"]["factor_path"])
         if reason := path.blocked(args.axis, tested, any(e["data"]["sufficient"] for e in tests)):
@@ -229,7 +267,7 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         if pos >= len(spec.axes):
             raise ToolError("样本查询中不存在该维度。")
         start, end = spec.periods
-        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog)})
+        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog, ctx.question)})
             SELECT CAST({args.axis} AS TEXT) AS 分组,
                    SUM(period='{start}') AS 基期样本, SUM((period='{start}')*hit) AS 基期命中,
                    SUM(period='{end}') AS 本期样本, SUM((period='{end}')*hit) AS 本期命中
@@ -239,7 +277,8 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         mix, within, driver = consistent(rows, fact["rows"])
         fact.update(mix=points(mix), within=points(within), leading=driver.label,
                     contribution=points(driver.contribution), comparable=driver.comparable,
-                    sufficient=sufficient(path.criterion(args.hypothesis), rows, mix, within))
+                    sufficient=sufficient(path.criterion(args.hypothesis), rows, mix, within),
+                    parent_id=args.sample_id, dimension_id=args.axis, sample_key=sample["data"]["sample_key"])
         progress = f"按{spec.axes[pos]}检验，构成贡献 {points(mix)}，组内变化贡献 {points(within)}。"
         if fact["sufficient"]:
             progress += "已达到本次主要因素判据。"
@@ -256,15 +295,20 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
             raise NeedsInput("剔除重点组后至少一期没有样本，请换一个分组维度。")
         axis = Test.model_validate(test["arguments"]).axis
         spec = sample_type.model_validate(sample["arguments"])
+        if spec.probe_target and axis != spec.probe_target:
+            raise ToolError("用户指定复查的是其他分组，请对那一组的 test_factor 证据调用 probe_driver。")
         label = driver.label.replace("'", "''")
-        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog)})
+        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog, ctx.question)})
             SELECT period AS 期次, COUNT(*) AS 样本数, SUM(hit) AS 命中数, '{label}' AS 剔除组
             FROM samples WHERE CAST({axis} AS TEXT)<>'{label}' GROUP BY period
             ORDER BY period='{spec.periods[0]}' DESC""")
         reconcile(driver, rows, fact["rows"])
         delta = rate(fact["rows"][1]) - rate(fact["rows"][0])
         trend = "持平" if not delta else "仍成立" if delta * (rate(rows[1])-rate(rows[0])) > 0 else "反转"
-        return Output(f"剔除 {driver.label} 后变化 {points(delta)}，趋势{trend}。", fact)
+        return Output(f"剔除 {driver.label} 后变化 {points(delta)}，趋势{trend}。",
+                      {**fact, "probe_axis": axis, "probe_target": spec.probe_target,
+                       "parent_id": args.test_id, "dimension_id": axis,
+                       "sample_key": sample["data"]["sample_key"]})
 
     return (
         Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", sample_type,

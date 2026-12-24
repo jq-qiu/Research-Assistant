@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock
 
 from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
 from app.olist.experiments import Sample, requires_probe, sample_sql
-from app.olist.rate_task import check_request
+from app.olist.rate_task import check_request, probe_target_index
+from app.olist.rate_task import RateTask
 from app.runtime.agent import Agent
 from app.runtime.budget import Budget
 from app.tools.base import ToolError
@@ -52,6 +53,20 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
                       Budget(max_calls=limit, max_turns=turns))
         return await agent.run(question, on_event=self.events.append)
 
+    def test_planner_declared_order_fills_unrecognized_phrasing(self):
+        from app.olist.rate_task import factor_path
+        axes = ["买家州", "下单星期"]
+        # 正则不认的口语句式：规划器声明可补位。
+        self.assertEqual(factor_path("地区和星期都看看", axes, "model", "both").order, "both")
+        self.assertEqual(factor_path("先地区后星期", axes, "model", "first").order, "first")
+        # 正则明确识别时，规划器声明不能推翻。
+        self.assertEqual(factor_path("先查买家州，解释不了再查下单星期", axes, "model", "both").order, "first")
+
+    def test_investigation_order_is_kept_in_bound_task(self):
+        task = {k: v for k, v in SPEC.items() if k != "sql"}
+        self.assertIsNone(RateTask.model_validate(task).investigation_order)
+        self.assertEqual(RateTask.model_validate({**task, "investigation_order": "both"}).investigation_order, "both")
+
     async def test_hypothesis_refuted_then_another_axis_and_probe(self):
         other = request("test_factor", sample_id=1, axis="b", hypothesis="within")
         result = await self.run_steps(SPEC, GROUP, other, PROBE, DONE, APPROVED)
@@ -81,6 +96,66 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(requires_probe("看看重点组以外的趋势", "重点组以外的趋势"))
         with self.assertRaises(ToolError):
             requires_probe("按州拆分", "去掉重点组")
+
+    async def test_wrong_probe_target_is_rejected(self):
+        result = await self.run_steps(SPEC, GROUP, PROBE, DONE, APPROVED)
+        self.assertEqual(result.status, "completed", result.answer)
+        # 模拟“用户指定复查 b，但证据是对 a 的复查”：任务与样本都声明 b，probe 仍是 a。
+        facts = deepcopy(result.evidence)
+        for item in facts:
+            if item["name"] == "compare_rate":
+                item["arguments"]["probe_target"] = "b"
+        scope = {"question": "调查取消率上升，剔除重点组复查",
+                 "inputs": {"compare_rate": {"probe_target": "b"}},
+                 "factor_path": facts[0]["data"]["factor_path"]}
+        review = verify(scope, facts, set())
+        self.assertFalse(review.answer)
+        self.assertIn(review.code, {"invalid_sample", "inconsistent_experiment"})
+        self.assertIn("复查的不是用户指定的分组", review.clarification or review.feedback)
+
+    def test_probe_target_beyond_remaining_axes_is_cleared(self):
+        from app.olist.rate_task import bind_task
+        # 规划器声明 probe_target=b，但裁剪后只剩单维度 → b 不可满足，必须置空。
+        task = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+            axes=["州"], axis_columns=["customer_state"], hit_definition="取消率",
+            probe_request="剔除贡献最大的州复查", probe_target="b"))
+        bound = bind_task(task, "调查取消率上升，按州分组，剔除贡献最大的州复查", self.catalog)
+        self.assertEqual(bound["axes"], ["州"])
+        self.assertIsNone(bound["probe_target"])
+
+    def test_probe_target_points_to_kept_axis_after_trimming(self):
+        from app.olist.rate_task import bind_task
+        # 复查对象是被裁掉的时间维度时，binding 后必须为 None，而不是指向剩下的「州」。
+        task = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+            axes=["月份", "州"], axis_columns=["order_purchase_timestamp", "customer_state"],
+            hit_definition="取消率", probe_request="剔除贡献最大的月份复查"))
+        bound = bind_task(task, "按月份和州调查，剔除贡献最大的月份复查", self.catalog)
+        self.assertEqual(bound["axes"], ["州"])
+        self.assertIsNone(bound["probe_target"])
+        # 复查对象是保留下来的维度时，位置必须换算正确。
+        task2 = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+            axes=["州", "星期"], axis_columns=["customer_state", "order_purchase_timestamp"],
+            hit_definition="取消率", probe_request="剔除贡献最大的州复查"))
+        bound2 = bind_task(task2, "按州和星期调查，剔除贡献最大的州复查", self.catalog)
+        self.assertEqual(bound2["axes"], ["州"])
+        self.assertEqual(bound2["probe_target"], "a")
+
+    def test_probe_target_index_only_picks_explicit_object(self):
+        axes = ["买家州", "下单星期"]
+        self.assertEqual(probe_target_index("剔除贡献最大的买家州复查", axes), "a")
+        self.assertEqual(probe_target_index("只看买家州，最后剔除贡献最大的下单星期复查", axes), "b")
+        self.assertIsNone(probe_target_index("剔除重点组复查", axes))
+        self.assertIsNone(probe_target_index("按买家州调查，再看下单星期", axes))
+        self.assertIsNone(probe_target_index("不谈分组", axes))
+
+    def test_explicit_probe_target_field_is_respected(self):
+        task = {k: v for k, v in SPEC.items() if k != "sql"}
+        task["probe_target"] = "b"
+        self.assertEqual(RateTask.model_validate(task).probe_target, "b")
+        self.assertIsNone(RateTask.model_validate({k: v for k, v in SPEC.items() if k != "sql"}).probe_target)
 
     async def test_no_probe_on_negation_even_if_model_attempts_it(self):
         result = await self.run_steps(SPEC, GROUP, PROBE, DONE, APPROVED,
@@ -128,6 +203,19 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("剔除 O'B 后趋势反转", result.answer)
             summary["comparison"]["target"] = base
             self.assertFalse(verify({"question": question}, result.evidence, set()).answer)
+
+    def test_conflicting_filters_are_rejected_before_query(self):
+        from app.olist.rate_task import constraint_conflict
+        task = RateTask.model_validate({k: v for k, v in SPEC.items() if k != "sql"})
+        for question in ("只看SP州，取消地区筛选", "取消地区筛选，只看SP州"):
+            with self.subTest(question=question), self.assertRaises(ToolError):
+                constraint_conflict(task, question)
+        for question in ("只看SP州", "取消地区筛选", "只看SP州，看月份变化"):
+            with self.subTest(question=question):
+                self.assertEqual(constraint_conflict(task, question), "")
+        # order_count 只处理允许的数值门槛；筛选冲突应在这里暴露。
+        with self.assertRaises(ToolError):
+            check_request(task, "只看SP州，取消地区筛选")
 
     def test_month_roles_and_relative_offsets(self):
         for question, base, target in [
@@ -184,6 +272,93 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("[1]", result.answer)
         self.assertEqual([e.data["code"] for e in self.events if e.kind == "tool.failed"], ["missing_evidence"])
 
+    def test_sample_key_ignores_formatting_but_not_definition(self):
+        from app.olist.experiments import Sample, sample_key
+        base = Sample(**SPEC)
+        reformatted = Sample(**{**SPEC, "sql": SPEC["sql"].replace("\n", "\n   ") + "  \n"})
+        self.assertEqual(sample_key(base), sample_key(reformatted))
+        self.assertNotEqual(sample_key(base), sample_key(Sample(**{**SPEC, "periods": ["2018-01", "2018-03"]})))
+        self.assertNotEqual(sample_key(base), sample_key(Sample(**{**SPEC, "sql": SPEC["sql"] + " ORDER BY entity"})))
+
+    async def test_evidence_carries_sample_key_and_parent_links(self):
+        result = await self.run_steps(SPEC, GROUP, PROBE, DONE, APPROVED)
+        self.assertEqual(result.status, "completed", result.answer)
+        sample = next(e for e in result.evidence if e["name"] == "compare_rate")
+        test = next(e for e in result.evidence if e["name"] == "test_factor")
+        probe = next(e for e in result.evidence if e["name"] == "probe_driver")
+        self.assertTrue(sample["data"]["sample_key"])
+        self.assertEqual(test["data"]["sample_key"], sample["data"]["sample_key"])
+        self.assertEqual(test["data"]["parent_id"], 1)
+        self.assertEqual(test["data"]["dimension_id"], "a")
+        self.assertEqual(probe["data"]["parent_id"], 2)
+        self.assertEqual(probe["data"]["dimension_id"], "a")
+
+    async def test_same_definition_requery_does_not_break_verification(self):
+        # 同一口径重复 compare_rate（仅空白差异）：sample_key 相同，仍应完整交付。
+        again = request("compare_rate", sql=SPEC["sql"].replace("FROM orders o", "FROM  orders o"))
+        result = await self.run_steps(SPEC, GROUP, again, PROBE, DONE, APPROVED)
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("剔除 O'B 后趋势反转", result.answer)
+        self.assertEqual([e["name"] for e in result.evidence],
+                         ["compare_rate", "test_factor", "compare_rate", "probe_driver"])
+
+    async def test_different_definition_still_invalidates(self):
+        new = request("compare_rate", sql=SPEC["sql"] + " ORDER BY entity")
+        result = await self.run_steps(SPEC, GROUP, new, PROBE, DONE, APPROVED)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("missing_evidence", [e.data["code"] for e in self.events if e.kind == "tool.failed"])
+
+    async def test_rules_only_mode_without_planner_completes(self):
+        from app.olist.adaptive import adaptive_prompt, adaptive_registry
+        from app.runtime.agent import Agent
+        args = dict(sql=SPEC["sql"], metric="取消率", direction="up", periods=["2018-01", "2018-02"],
+                    population="all", axes=["州", "买家类型"],
+                    axis_columns=["customer_state", "customer_id"],
+                    hit_definition="取消率", probe_request="")
+        model = AsyncMock()
+        model.chat.side_effect = [request("compare_rate", **args),
+                                  request("test_factor", sample_id=1, axis="a", hypothesis="mix"),
+                                  {"content": "完成"}, APPROVED]
+        agent = Agent(model, adaptive_registry(self.catalog, semantic_review=False),
+                      adaptive_prompt(self.catalog))
+        result = await agent.run("调查取消率上升，按州和买家类型分组")
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertIn("取消率变化 +25.000 个百分点", result.answer)
+
+    async def test_requery_same_definition_then_retest_axis_is_rejected_cleanly(self):
+        # 同一口径重查后，用新样本编号再检验同一维度：工具应提示「已检验」，不是让 verify 崩。
+        again = request("compare_rate", sql=SPEC["sql"].replace("FROM orders o", "FROM  orders o"))
+        retest = request("test_factor", sample_id=3, axis="a", hypothesis="within")
+        result = await self.run_steps(SPEC, GROUP, again, retest, PROBE, DONE, APPROVED)
+        self.assertEqual(result.status, "completed", result.answer)
+        codes = [e.data.get("code") for e in self.events if e.kind == "tool.failed"]
+        self.assertIn("bad_request", codes)
+        self.assertNotIn("inconsistent_experiment",
+                         [e.data.get("code") for e in self.events if e.kind == "verification.failed"])
+
+    def test_inconsistent_experiment_is_feedback_not_user_clarification(self):
+        # 模型重复检验同一维度：错误属于模型取证，不应变成向用户的澄清提问。
+        from app.olist.adaptive import verify
+        rows = [("2018-01", 10, 2, "无", 10, 10, 10, 10), ("2018-02", 10, 4, "无", 10, 10, 10, 10)]
+        args = dict(metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+                    axes=["州"], axis_columns=["customer_state"], hit_definition="取消率",
+                    probe_request="", stop_when="model", probe_required=False, probe_target=None,
+                    factor_path={"order": "free", "stop": "model"},
+                    comparison={"baseline": "2018-01", "target": "2018-02", "lag": None})
+        sample = {"name": "compare_rate", "arguments": args,
+                  "data": {"confirmed": True, "probe_required": False, "factor_path": args["factor_path"],
+                           "rows": rows, "sample_key": "k", "population": {"id": "all"},
+                           "comparison": args["comparison"]}}
+        evidence = [sample,
+                    {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a", "hypothesis": "mix"},
+                     "data": {"sufficient": True, "rows": [["A", 10, 2, 10, 4]], "comparable": True}},
+                    {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a", "hypothesis": "within"},
+                     "data": {"sufficient": True, "rows": [["A", 10, 2, 10, 4]], "comparable": True}}]
+        review = verify({"question": "调查取消率上升，按州分组"}, evidence, set())
+        self.assertEqual(review.code, "inconsistent_experiment")
+        self.assertEqual(review.clarification, "")
+        self.assertIn("分组重复", review.feedback)
+
     async def test_limits_cannot_be_bypassed_by_extra_probe(self):
         result = await self.run_steps(SPEC, GROUP, PROBE, limit=2)
         self.assertEqual((result.status, result.reason, result.calls), ("stopped", "call_limit", 2))
@@ -195,6 +370,44 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("组内变化达到主要因素判据", result.answer)
         result = await self.run_steps(compare, GROUP, PROBE, DONE, APPROVED)
         self.assertEqual((result.status, result.calls), ("completed", 3))
+
+    async def test_premise_refuted_records_grouping_as_not_applicable(self):
+        # 变化前提不成立时不做分组归因，四档里应记 not_applicable 而不是 failed。
+        compare = dict(SPEC, direction="down")
+        result = await self.run_steps(compare, APPROVED, question="取消率下降吗？")
+        self.assertEqual(result.status, "completed", result.answer)
+        passed = next(e for e in self.events if e.kind == "verification.passed")
+        levels = {c["name"]: c["level"] for c in passed.data["checks"]}
+        self.assertEqual(levels["分组与复查对账"], "not_applicable")
+
+    async def test_verification_levels_are_recorded_four_ways(self):
+        result = await self.run_steps(SPEC, GROUP, PROBE, DONE, APPROVED)
+        self.assertEqual(result.status, "completed", result.answer)
+        passed = next(e for e in self.events if e.kind == "verification.passed")
+        levels = {c["name"]: c["level"] for c in passed.data["checks"]}
+        self.assertEqual(levels["统计对象"], "passed")
+        self.assertEqual(levels["比较窗口"], "not_applicable")
+        self.assertEqual(levels["分组与复查对账"], "passed")
+        self.assertIn("一致性对账", next(c for c in passed.data["checks"] if c["name"] == "分组与复查对账")["detail"])
+
+    async def test_verification_levels_mark_missing_source(self):
+        # 没有登记数值门槛核对规则时，命中条件只能是 not_available，不能显示为通过。
+        result = await self.run_steps(SPEC, GROUP, DONE, APPROVED,
+                                      question="调查取消率上升，不用复查")
+        self.assertEqual(result.status, "completed", result.answer)
+        passed = next(e for e in self.events if e.kind == "verification.passed")
+        levels = {c["name"]: c["level"] for c in passed.data["checks"]}
+        self.assertEqual(levels["命中条件"], "not_available")
+
+    def test_stopping_rule_keeps_planner_declaration_for_unlisted_phrasing(self):
+        from app.olist.rate_task import stopping_rule
+        # “找出…就停”不在旧词表里，会退回 model 丢掉规划器的判据。
+        self.assertEqual(stopping_rule("找出主要因素就停", "major_within"), "major_within")
+        self.assertEqual(stopping_rule("找出主要因素就停", "major_mix"), "major_mix")
+        # 没有明确停止意图时仍为 model。
+        self.assertEqual(stopping_rule("看主要因素", "major_within"), "model")
+        # 明确提到解释类型时以题面为准。
+        self.assertEqual(stopping_rule("找到主要的组内因素就停止", "major_mix"), "major_within")
 
     async def test_weak_factor_must_not_end_early(self):
         compare = dict(SPEC, stop_when="major_mix")

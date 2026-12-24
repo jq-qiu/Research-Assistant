@@ -11,11 +11,14 @@ from sqlglot import exp, parse_one
 from app.tools.base import Arguments, NeedsInput, ToolError
 from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 
-from .catalog import Catalog, TABLES
+from .catalog import Catalog
 from .order_hit import order_count
 from .measurement import measurement_rule
 from .periods import earlier, rate_comparison, specified_periods
 from .rate_memory import STATE, follow_rate
+
+
+_PROBE_VERB = r"(?:剔除|去掉|移除|排除|去除|拿掉|扣除|除去|复查|复核)"
 
 
 class RateTask(Arguments):
@@ -27,6 +30,8 @@ class RateTask(Arguments):
     axis_columns: list[str] = Field(default_factory=list, max_length=2, description="各维度直接使用的原始列名")
     hit_definition: str = Field(default="", max_length=140, description="题面中的命中条件原文")
     probe_request: str = Field(default="", max_length=120, description="剔除重点组复查原文，未要求时留空")
+    probe_target: Literal["a", "b"] | None = Field(default=None, description="用户指定的复查分组位置，未指定时为空")
+    investigation_order: Literal["free", "first", "both"] | None = Field(default=None, description="规划器声明的调查顺序，未知为空")
     stop_when: Literal["model", "major_mix", "major_within", "major_either"] = "model"
     buyer_state: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
 
@@ -44,7 +49,8 @@ PLAN = """只读取题面和给定表结构，制定一份两期比率任务。�
 能判断字段对应关系时不必追问。不要拿相近的其他维度代替指定字段，不要从题面猜测数据库中没有的字段。
 可执行时返回 {"decision":"approve","task":{"metric":"原问题中连续的指标短语","direction":"up",
 "periods":["YYYY-MM","YYYY-MM"],"population":"all","axes":["原文维度"],"axis_columns":["对应的原始列名"],
-"hit_definition":"原问题中连续的命中条件短语","probe_request":"","stop_when":"model"}}。
+"hit_definition":"原问题中连续的命中条件短语","probe_request":"","stop_when":"model","probe_target":null,
+"investigation_order":"free"}}。
 metric 和 hit_definition 必须逐字摘录，保留不等号、数值、单位和边界；命中条件隐含于指标时可重复指标短语。
 metric 只填指标名称，省略“按某月统计的”等时间修饰语。
 direction 按问题要验证的方向选择 up 或 down。periods 依次为基准月、调查月，计算调查月减基准月。
@@ -55,6 +61,8 @@ axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算�
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
 stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 model，贡献最大不等于解释了一半。
 仅明确要求找到主要因素就停止时，构成选 major_mix、组内选 major_within、明确说任一均可才选 major_either。
+investigation_order：用户明确要求先查一个再决定是否查另一个时填 first；要求两个都查时填 both；否则 free。
+probe_target：用户明确指定复查的维度位置，填 a 或 b；未指定填 null。
 历史和 previous 仅用于解析追问，本轮明确要求优先。Olist 只看某个买家州时 buyer_state 填两字母大写代码。
 不支持其他额外筛选时请澄清。"""
 
@@ -82,17 +90,46 @@ def check_request(task: RateTask, question: str) -> dict:
         raise ToolError("调查方向与用户问题不一致，请保留题目希望验证的方向。")
     if task.axis_columns and len(task.axes) != len(task.axis_columns):
         raise ToolError("每个分组必须有一个对应的来源字段。")
+    conflict = constraint_conflict(task, question)
+    if conflict:
+        raise ToolError(conflict)
     return comparison
 
 
+_REGION_ONLY = re.compile(r"(?:只看|仅看|仅限|限定)(?:买家州)?([A-Za-z]{2})州?")
+_REGION_ANY = re.compile(r"取消(?:地区|买家州|州)筛选|恢复全站|所有州|不限地区|不限州")
+
+
+def constraint_conflict(task: RateTask, question: str) -> str:
+    """执行前检查互相矛盾的筛选要求，避免运行时才发现无法同时满足。
+
+    与追问的修改合并语义一致：同一句里对地区范围给出两个不同结论时视为冲突。
+    """
+    text = compact(question)
+    specific = _REGION_ONLY.findall(text)
+    wants_any = bool(_REGION_ANY.search(text))
+    if wants_any and specific:
+        raise ToolError("同时要求只看指定州和取消地区筛选，请明确最终范围。")
+    if len({code.upper() for code in specific}) > 1:
+        raise ToolError("同时指定了多个买家州，请只保留一个或改用地区筛选。")
+    return ""
+
+
+_STOP_VERB = r"(?:找到|寻找|找出|停|结束|为止|即可|就算|即停)"
+
+
 def stopping_rule(question: str, proposed: str) -> str:
-    """只在用户指定了主要因素时使用阈值，优先识别停止条件所在句的解释类型。"""
+    """只在用户指定了主要因素时使用阈值，优先识别停止条件所在句的解释类型。
+
+    proposed 是规划器已声明的判据（可能为 model）。正则识别到明确的解释类型时以
+    正则为准；识别不到解释类型但确认存在停止条件时，保留规划器的声明。
+    """
     for clause in re.split(r"[。！？；;]", compact(question)):
         if not re.search("主要|主因|过半|一半|50[%％]", clause):
             continue
         if re.search(r"(?:不(?:要|能|应|可)?|别|禁止)(?:提前|立即|就)?(?:停|结束)", clause):
             return "model"
-        if not re.search("找到|寻找|停止|结束|为止|即可", clause):
+        if not re.search(_STOP_VERB, clause):
             continue
         mix = bool(re.search("构成|组成|结构", clause))
         within = bool(re.search("组内|各组自身", clause))
@@ -121,14 +158,18 @@ class FactorPath:
         return self.order == "both" or (self.stop != "model" and not reached)
 
 
-def factor_path(question: str, axes: list[str], proposed: str) -> FactorPath:
+def factor_path(question: str, axes: list[str], proposed: str,
+                declared_order: str | None = None) -> FactorPath:
     """识别用户指定的前置检查、必查第二步及条件分支。"""
     text = compact(question)
     stop = stopping_rule(text, proposed)
     sequence = re.search(
         r"先(?:按|查|检查|检验|看|分析|调查)(.{1,72}?)(还可(?:以)?|再|然后|接着)"
         r"(?:按|查|检查|检验|看|分析|调查)([^，,。！？；;]+)", text)
-    if not sequence or re.search("去重|汇总|聚合", sequence[1]):
+    if (not sequence or re.search("去重|汇总|聚合", sequence[1])):
+        # 正则未识别出先后顺序时，可用规划器的声明补位（其来源是模型理解）。
+        if declared_order in {"first", "both"} and stop == "model":
+            return FactorPath(declared_order, "model")
         return FactorPath("free", stop)
     first, transition, second = sequence.groups()
     if len(axes) != 2 or not all(compact(name).removesuffix("类型") in clause
@@ -144,10 +185,11 @@ def factor_path(question: str, axes: list[str], proposed: str) -> FactorPath:
     return FactorPath("both", "model")
 
 
-def constraints(question: str, periods: list[str], axes: list[str], stop: str, carry: dict | None):
+def constraints(question: str, periods: list[str], axes: list[str], stop: str, carry: dict | None,
+                declared_order: str | None = None):
     comparison = rate_comparison(periods, question)
     if not carry:
-        return comparison, factor_path(question, axes, stop)
+        return comparison, factor_path(question, axes, stop, declared_order)
     lag = carry["lag"]
     if lag and earlier(comparison["target"], lag) != comparison["baseline"]:
         raise ToolError("比较间隔与上一次确认的口径不一致。")
@@ -169,6 +211,29 @@ def single_choice(question: str, groups: list[tuple[str, str]]) -> list[tuple[st
     return groups
 
 
+def probe_target_label(question: str, axes: list[str]) -> str | None:
+    """返回用户指定的复查维度标签；未指定或无法唯一确定时返回 None。"""
+    index = probe_target_index(question, axes)
+    return axes["ab".index(index)] if index is not None else None
+
+
+def probe_target_index(question: str, axes: list[str]) -> Literal["a", "b"] | None:
+    """用户明确指定复查哪个分组时记下位置。未指定或无法唯一确定时返回 None。"""
+    text = compact(question)
+    mentioned = [pos for pos, label in enumerate(axes) if compact(label) and compact(label) in text]
+    if not mentioned:
+        return None
+    if len(mentioned) == 1:
+        return "ab"[mentioned[0]]
+    # 两个维度名都出现时，只在“剔除/复查”同一从句里出现一个时才认定对象。
+    for clause in re.split(r"[，,。；;！？]", text):
+        if re.search(_PROBE_VERB, clause):
+            local = [pos for pos, label in enumerate(axes) if compact(label) in clause]
+            if len(local) == 1:
+                return "ab"[local[0]]
+    return None
+
+
 def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
     """比较期和解释维度分开保存。未要求解释主要变化时不添加一半的业务判据。"""
     values = task.model_dump(mode="json")
@@ -183,6 +248,16 @@ def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
     groups = single_choice(question, groups)
     values["axes"] = [label for label, _ in groups]
     values["axis_columns"] = [column for _, column in groups]
+    # 复查目标必须在维度裁剪之后换算，否则被删掉的维度会让 a/b 指错。
+    # 裁剪前命中、裁剪后不存在时返回 None（让规划器/后续澄清处理，而不是指到别的维度）。
+    if task.probe_target is None:
+        label = probe_target_label(question, task.axes)
+        kept = [name for name in values["axes"] if label is not None and compact(name) == compact(label)]
+        values["probe_target"] = "ab"[values["axes"].index(kept[0])] if kept else None
+    # 规划器可能声明了一个已被裁掉的维度（如 probe_target=b 但只剩单维度）：
+    # 这种目标永远无法满足，置空以免任务卡在不可执行的 pending 上。
+    if values["probe_target"] and "ab".index(values["probe_target"]) >= len(values["axes"]):
+        values["probe_target"] = None
     return values
 
 
@@ -200,7 +275,7 @@ def rate_planner(catalog: Catalog):
                 raise NeedsInput("无法沿用上一轮口径，请明确指标和两个比较年月。") from exc
             if previous.get("measurement_check") != (measurement.describe() if measurement else None):
                 raise NeedsInput("上轮指标的登记来源、单位或门槛已变化，请完整重述指标、门槛和比较月份。")
-            if task.buyer_state and catalog.counts.keys() != TABLES.keys():
+            if task.buyer_state and not catalog.official_olist:
                 raise NeedsInput("这份数据未登记买家州筛选。")
             return {"question": question, "mode": "adaptive", "comparison": comparison, "factor_path": asdict(path),
                     "hit_check": rule.describe() if rule else None,
@@ -225,7 +300,7 @@ def rate_planner(catalog: Catalog):
         if decision.decision != "approve" or not task:
             raise InvalidPlan
         state = STATE.search(compact(question))
-        if state and catalog.counts.keys() == TABLES.keys():
+        if state and catalog.official_olist:
             task.buyer_state = state[1].upper()
         elif task.buyer_state:
             raise RepairablePlan("request_mismatch")
@@ -258,7 +333,8 @@ def rate_planner(catalog: Catalog):
                 raise RepairablePlan("time_axis") from exc
             raise
         try:
-            path = factor_path(question, bound["axes"], bound["stop_when"])
+            path = factor_path(question, bound["axes"], bound["stop_when"],
+                               bound.get("investigation_order"))
         except ToolError as exc:
             raise RepairablePlan("missing_alternative") from exc
         if path.order != "free" and len({c.lower() for c in bound["axis_columns"]}) < 2:

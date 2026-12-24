@@ -106,6 +106,21 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         changed = await self.registry.planner("不用复查", [], memory, AsyncMock())
         self.assertFalse(changed["inputs"]["compare_rate"]["carry"]["probe"])
 
+    async def test_probe_target_survives_followup(self):
+        await self.start()
+        memory = self.session.read(1)[2]
+        memory["probe_required"] = True
+        memory["rate_task"]["probe_target"] = "b"
+        memory["rate_task"]["axes"] = ["状态", "州"]
+        memory["rate_task"]["axis_columns"] = ["order_status", "customer_state"]
+        scope = await self.registry.planner("那9月呢", [], memory, AsyncMock())
+        task = scope["inputs"]["compare_rate"]
+        self.assertEqual(task["probe_target"], "b")
+        self.assertEqual(task["periods"], ["2018-08", "2018-09"])
+        # 用户明确取消复查时，目标不应再保留。
+        off = await self.registry.planner("不用复查", [], memory, AsyncMock())
+        self.assertFalse(off["inputs"]["compare_rate"]["carry"]["probe"])
+
     async def test_compound_changes_apply_all_fields_without_planning_again(self):
         await self.start()
         memory = self.session.read(1)[2]

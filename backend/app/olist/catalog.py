@@ -110,6 +110,7 @@ class Catalog:
     counts: dict[str, int]
     populations: dict[str, Population] = field(default_factory=dict, kw_only=True)
     measurements: dict[str, dict] = field(default_factory=dict, kw_only=True)
+    official_olist: bool = field(default=False, kw_only=True)
 
     def column_names(self) -> dict[str, set[str]]:
         """统一读取显式列清单和 SQLite 表定义，包括聚合建表后未标注类型的列。"""
@@ -137,6 +138,7 @@ def load_catalog(path: Path = DATABASE) -> Catalog:
             counts = json.loads(counts)
             if version != version_for(digest) or counts.keys() != TABLES.keys():
                 raise ValueError
-            return Catalog(path, version, counts, populations=ORDER_POPULATIONS, measurements=OLIST_MEASUREMENTS)
+            return Catalog(path, version, counts, populations=ORDER_POPULATIONS,
+                           measurements=OLIST_MEASUREMENTS, official_olist=True)
     except (sqlite3.Error, ValueError, TypeError, AttributeError):
         raise ValueError("Olist 数据未就绪，请运行 python -m app.olist.prepare 导入公开数据。") from None

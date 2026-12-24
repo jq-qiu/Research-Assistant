@@ -59,6 +59,15 @@ class AdaptiveCoverageTests(unittest.IsolatedAsyncioTestCase):
         broken[0]["data"]["window_check"]["rows"][0][1] += 1
         self.assertFalse(verify({"question": self.question}, broken, set()).answer)
 
+    async def test_window_blocked_checks_keep_all_four_entries(self):
+        output = await self.tools[0].handler(self.task, EvidenceContext(self.question, ()))
+        evidence = [dict(name="compare_rate", arguments=self.task.model_dump(), data=output.data)]
+        report = verify({"question": self.question}, evidence, set())
+        self.assertEqual(report.code, "window_sensitive")
+        levels = {c["name"]: c["level"] for c in report.checks}
+        self.assertEqual(levels["比较窗口"], "failed")
+        self.assertEqual(levels["分组与复查对账"], "not_applicable")
+
     async def test_reversed_months_keep_window_profile_in_comparison_order(self):
         self.task.periods.reverse()
         self.question = self.question.replace("8月比7月", "7月比8月")

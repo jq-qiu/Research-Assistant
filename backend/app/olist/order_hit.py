@@ -9,7 +9,6 @@ from sqlglot.optimizer.scope import traverse_scope
 
 from app.tools.base import NeedsInput, ToolError
 
-from .catalog import TABLES
 from .hit_condition import BOUND, predicate, threshold
 from .measurement import audit_sql
 
@@ -51,7 +50,7 @@ class CountRule:
 
 
 def order_count(catalog, task, question: str, *, population_locked: bool = False) -> CountRule | None:
-    if catalog.counts.keys() != TABLES.keys():
+    if not catalog.official_olist:
         return None
     text = "".join(question.split())
     label = task.metric + task.hit_definition
