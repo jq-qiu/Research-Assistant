@@ -61,9 +61,11 @@ GOODS = Amount("商品额（不含运费）", "order_items", "price_cents", "goo
 FREIGHT = Amount("运费", "order_items", "freight_value_cents", "freight_cents")
 PAID = Amount("支付额", "payments", "payment_value_cents", "paid_cents")
 AMOUNTS = (GOODS, FREIGHT, PAID)
+# audit 登记原始明细表，用于独立逐单复算：与查询读取的 order_totals 不是同一份数据。
 OLIST_MEASUREMENTS = {
     key: dict(label=label, table="order_totals", column=amount.total, entity="order_id",
-              unit="分（雷亚尔）", terms=terms)
+              unit="分（雷亚尔）", terms=terms,
+              audit=dict(table=amount.table, entity="order_id", column=amount.detail))
     for key, label, amount, terms in (
         ("goods", "每单商品额", GOODS, ("商品额", "商品金额")),
         ("paid", "每单支付额", PAID, ("支付额", "支付金额")),

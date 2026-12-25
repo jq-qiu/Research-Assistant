@@ -22,10 +22,13 @@ class CountRule:
 
     def describe(self) -> dict:
         return {"entity": "orders.order_id", "field": f"order_totals.{self.field}",
-                "unit": self.unit, "condition": f"{self.op} {self.value}"}
+                "unit": self.unit, "condition": f"{self.op} {self.value}", "independent": True}
 
     def audit_sql(self):
-        return audit_sql("order_totals", "order_id", self.field, self.op, self.value, missing_zero=True)
+        # 从原始明细表按订单重新计数，与查询读取的 order_totals 相互独立。
+        table = "order_items" if self.field == "items" else "payments"
+        return audit_sql("order_totals", "order_id", self.field, self.op, self.value, missing_zero=True,
+                         detail=(table, "order_id", "COUNT(*)", self.field))
 
     def validate(self, query: exp.Select):
         # 要求直接读取已按订单分别汇总的商品和支付，拒绝同名别名及再次加总。

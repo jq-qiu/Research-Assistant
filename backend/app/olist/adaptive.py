@@ -78,9 +78,11 @@ def _sample_checks(args, data, window, start):
     # 1) 分母对象：由 population 独立定义与模型样本按主键求交集，属于独立核对。
     #    进入核验前 validate_sample 已确认样本数=应有=匹配，这里如实记为通过。
     checks.append(checks_mod.independent("统计对象", True, "按原始主键与登记分母比对"))
-    # 2) 命中条件：登记规则逐单复算来自预聚合表，与查询共用同一数据源。
-    provided = bool(data.get("hit_check") or data.get("measurement_check"))
-    if provided:
+    # 2) 命中条件：规则登记了原始明细来源时属于独立复算；否则只是与查询共用预聚合表的一致性对账。
+    rule = data.get("hit_check") or data.get("measurement_check")
+    if rule and rule.get("independent"):
+        checks.append(checks_mod.independent("命中条件", True, "按原始明细表逐单复算"))
+    elif rule:
         checks.append(checks_mod.consistency("命中条件", True, "逐单核对（与查询共用预聚合数据源）"))
     else:
         checks.append(checks_mod.missing("命中条件", "未登记数值门槛的独立核对规则"))

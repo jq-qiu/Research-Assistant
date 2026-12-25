@@ -1,6 +1,8 @@
 """已登记的指标按可信字段和单位取证，等价写法通过，错误来源和边界被拒绝。"""
 
+from contextlib import closing
 from copy import deepcopy
+import sqlite3
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -176,3 +178,48 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
         broken = deepcopy(forward.evidence)
         broken[0]["data"]["measurement_check"]["field"] = "ticket.resolution_seconds"
         self.assertEqual(verify(scope, broken, set()).code, "invalid_sample")
+
+    async def test_registered_detail_audit_makes_hit_check_independent(self):
+        # 登记 audit 指向原始明细表时，命中条件逐单复算来自与查询不同的数据源。
+        catalog = replace(build(self.folder, "auditdb", """
+            CREATE TABLE cases(case_id INTEGER PRIMARY KEY, month TEXT, team TEXT, amount INTEGER);
+            CREATE TABLE case_facts(case_id INTEGER, part TEXT, value INTEGER);
+            INSERT INTO cases VALUES (1,'2026-05','甲',5),(2,'2026-05','乙',15),
+                                     (3,'2026-06','甲',5),(4,'2026-06','乙',15);
+            INSERT INTO case_facts VALUES (1,'a',3),(1,'b',2),(2,'a',9),(2,'b',6),
+                                          (3,'a',3),(3,'b',2),(4,'a',9),(4,'b',6);
+        """), measurements={"amount": dict(label="金额", table="cases", entity="case_id",
+                                          column="amount", unit="元", terms=("金额",),
+                                          audit=dict(table="case_facts", entity="case_id", column="value"))})
+        sql = "SELECT c.month AS period, c.case_id AS entity, c.amount>10 AS hit, c.team AS a FROM cases c"
+        spec = Sample(metric="高额案件占比", direction="up", periods=["2026-05", "2026-06"],
+                      axes=["团队"], axis_columns=["team"], hit_definition="金额超过10元",
+                      population="all", sql=sql)
+        result = await experiment_tools(catalog)[0].handler(spec, EvidenceContext("金额超过10元", ()))
+        self.assertTrue(result.data["measurement_check"]["independent"])
+        # 明细表复算结果与查询一致时通过；把明细改掉以后逐单复算应报错。
+        self.assertEqual([row[2] for row in result.data["rows"]], [1, 1])
+
+    async def test_detail_audit_catches_mismatched_hits(self):
+        # 明细复算与查询写入的 hit 不一致时必须报错，而不是只看汇总数字。
+        catalog = replace(build(self.folder, "auditdb2", """
+            CREATE TABLE cases(case_id INTEGER PRIMARY KEY, month TEXT, team TEXT, amount INTEGER);
+            CREATE TABLE case_facts(case_id INTEGER, part TEXT, value INTEGER);
+            INSERT INTO cases VALUES (1,'2026-05','甲',5),(2,'2026-05','乙',15),
+                                     (3,'2026-06','甲',5),(4,'2026-06','乙',15);
+            INSERT INTO case_facts VALUES (1,'a',3),(1,'b',2),(2,'a',9),(2,'b',6),
+                                          (3,'a',3),(3,'b',2),(4,'a',9),(4,'b',6);
+        """), measurements={"amount": dict(label="金额", table="cases", entity="case_id",
+                                          column="amount", unit="元", terms=("金额",),
+                                          audit=dict(table="case_facts", entity="case_id", column="value"))})
+        # 明细表里 case 4 合计 6 元（4+2），但登记汇总表写成 15 元；查询按 15 判命中，明细复算应为未命中。
+        with closing(sqlite3.connect(catalog.path)) as db, db:
+            db.execute("UPDATE case_facts SET value=4 WHERE case_id=4 AND part='a'")
+            db.execute("UPDATE case_facts SET value=2 WHERE case_id=4 AND part='b'")
+        sql = "SELECT c.month AS period, c.case_id AS entity, c.amount>10 AS hit, c.team AS a FROM cases c"
+        spec = Sample(metric="高额案件占比", direction="up", periods=["2026-05", "2026-06"],
+                      axes=["团队"], axis_columns=["team"], hit_definition="金额超过10元",
+                      population="all", sql=sql)
+        with self.assertRaisesRegex(ToolError, "逐对象"):
+            await experiment_tools(catalog)[0].handler(spec, EvidenceContext("金额超过10元", ()))
+

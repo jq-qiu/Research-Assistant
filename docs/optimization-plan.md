@@ -461,3 +461,19 @@ cd backend
 
 **边界（仍是文档不是模型的部分）**：`semantics.py` 里 Olist 的五个指标定义与 `FACTORS` 仍是业务常量（已写明是官方 Olist 口径）；本轮只把「候选维度」这一块从常量/提示词搬到了数据。
 
+---
+
+## 第十九轮迭代（P5 · 命中条件的独立复算）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R36 | 命中条件的逐单核对与查询读的是同一张预聚合表 `order_totals`，核验等级只能记「一致性对账」 | `measurement.Rule` 增加可选 `audit`（原始明细表/实体/列）；登记了 `audit` 时 `audit_sql` 改为 `SELECT entity, SUM/COUNT … FROM 明细 GROUP BY entity` 逐单复算，与查询读的表不同源；`describe()` 带 `independent: True` | `test_registered_detail_audit_makes_hit_check_independent`、`test_detail_audit_catches_mismatched_hits` |
+| R37 | `adaptive._sample_checks` 对所有已登记规则都记 `consistency`，即使登记了独立明细来源 | 规则带 `independent` 时记 `independent("命中条件", …)`，否则仍是 `consistency` | 同上；四档其余用例不变 |
+| R38 | 明细复算里「明细表没有某实体的行」被 `trusted.entity IS NULL` 判为差异（全站 775 单无明细，直接误报） | `audit_sql` 对明细复算用 `missing_zero=True`：空值按 0 参与条件判断，只比较 `s.hit IS NOT (cond)` | 真实 Olist 数据上重跑两期「每单商品额超过100雷亚尔占比」：7269 单 / 6728 单命中与明细逐单一致，`measurement_check.independent=True` |
+
+**登记**：`catalog.OLIST_MEASUREMENTS` 的 goods/paid/freight 各加 `audit={table, entity, column}`（`order_items.price_cents` / `order_payments.payment_value_cents` / `order_items.freight_value_cents`）；`order_hit.CountRule` 的 `items`/`payments` 自动从 `order_items` / `payments` 重新 `COUNT(*)`。
+
+**回归**：全量 377 项通过；`evals/support_probe.py` 仍跑通。
+
+**边界**：`measurements` 未登记 `audit` 的指标（新业务默认）仍只能记 `consistency`；`四档`里「命中条件」是否独立取决于数据提供者是否给出原始明细来源。
+

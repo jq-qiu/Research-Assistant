@@ -30,14 +30,25 @@ def number(value) -> str:
     return str(value.numerator) if value.denominator == 1 else f"({value.numerator}.0/{value.denominator})"
 
 
-def audit_sql(table, entity, field, op, value, *, missing_zero=False):
+def audit_sql(table, entity, field, op, value, *, missing_zero=False, detail=None):
+    """detail=(表, 实体列, 聚合表达式, 别名) 时从原始明细逐单复算，与查询使用的预聚合表相互独立。"""
     column = f"trusted.{quoted(field)}"
+    guard = f"trusted.{quoted(entity)} IS NULL OR "
     if missing_zero:
+        # 明细表里没有该对象的行等价于 0，不能当作缺失而记为差异。
         column = f"COALESCE({column},0)"
+        guard = ""
     condition = f"({column} {op} {number(value)})"
-    check = (f", COUNT(CASE WHEN trusted.{quoted(entity)} IS NULL OR s.hit IS NOT {condition} "
+    check = (f", COUNT(CASE WHEN {guard}s.hit IS NOT {condition} "
              "THEN 1 END) AS 命中差异数")
-    join = f"LEFT JOIN {quoted(table)} trusted ON trusted.{quoted(entity)}=s.entity"
+    if detail:
+        table, entity, expression, alias = detail
+        source = (f"(SELECT {quoted(entity)} AS {quoted(entity)}, {expression} AS {quoted(alias)} "
+                  f"FROM {quoted(table)} GROUP BY {quoted(entity)})")
+        field = alias
+    else:
+        source = quoted(table)
+    join = f"LEFT JOIN {source} trusted ON trusted.{quoted(entity)}=s.entity"
     return check, join
 
 
@@ -83,13 +94,28 @@ class MeasurementRule:
     unit: str
     op: str
     value: Fraction
+    audit: dict | None = None
 
     def describe(self):
-        return {"entity": f"{self.table}.{self.entity}", "field": f"{self.table}.{self.field}",
-                "unit": self.unit, "condition": f"{self.op} {number(self.value)}", "label": self.label}
+        result = {"entity": f"{self.table}.{self.entity}", "field": f"{self.table}.{self.field}",
+                  "unit": self.unit, "condition": f"{self.op} {number(self.value)}", "label": self.label}
+        if self.audit:
+            result["independent"] = True
+        return result
 
     def audit_sql(self):
+        detail = None
+        if self.audit:
+            table, column = self.audit["table"], self.audit["column"]
+            detail = (table, self.audit["entity"], f"SUM({quoted(column)})", self.field)
+            # 明细表里没有某实体的行等价于该实体明细合计为 0，不能当作缺失。
+            return audit_sql(self.table, self.entity, self.field, self.op, self.value,
+                             missing_zero=True, detail=detail)
         return audit_sql(self.table, self.entity, self.field, self.op, self.value)
+
+    @property
+    def independent(self) -> bool:
+        return bool(self.audit)
 
     def matches_source(self, root, column):
         # SQLGlot 负责跨查询追踪。中间层只允许原列透传和改名，不能提前聚合或替换值。
@@ -158,5 +184,9 @@ def measurement_rule(catalog, task, question):
     kind, factor = UNITS[meta["unit"]]
     if unit not in UNITS or UNITS[unit][0] != kind:
         raise NeedsInput(f"请确认{meta['label']}门槛的单位，存储单位为{meta['unit']}，不同量纲或币种不能直接比较。")
+    audit = meta.get("audit")
+    if audit and not ({audit["entity"], audit["column"]}
+                      <= catalog.column_names().get(audit["table"], set())):
+        audit = None
     return MeasurementRule(meta["label"], meta["table"], meta["entity"], meta["column"], meta["unit"],
-                           op, value*UNITS[unit][1]/factor)
+                           op, value*UNITS[unit][1]/factor, audit)
