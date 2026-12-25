@@ -25,7 +25,7 @@ from .measurement import MeasurementRule, measurement_rule
 from .population import summary_sql, validate_sample
 from .rate_memory import STATE
 from .rate_task import FactorPath, RateTask, check_request, constraints
-from .rates import components, matches, points, rate
+from .rates import components, major, matches, points, rate
 
 
 class SampleQuery(Arguments):
@@ -254,7 +254,7 @@ def sufficient(rule, rows, mix, within, *, hypothesis="mix"):
     delta = rate(rows[1]) - rate(rows[0])
     effects = {"major_mix": (mix,), "major_within": (within,), "major_either": (mix, within),
                "tested": (mix, within)}
-    return any(v * delta > 0 and 2 * abs(v) >= abs(delta) for v in effects.get(rule, ()))
+    return any(major(v, delta) for v in effects.get(rule, ()))
 
 
 def reconcile(driver, rows, remaining):

@@ -568,3 +568,19 @@ cd backend
 
 **回归**：全量 392 项通过。
 
+---
+
+## 第二十七轮迭代（C 组：C3 指标声明化、C4 扰动评测、C1 判据与词表统一、C2 自定义分母声明、C5 复测）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| C3 | 指标/维度/因子定义写死在 Python（`semantics.py` 137 行五个 SQL + `DIMENSIONS`/`FACTORS`），换业务要改代码 | 新增 `backend/app/olist/semantics.json`；`load_semantics()` 加载并校验（引用未声明维度、比率维度缺 effects、名称不一致都会报错）；`MEASURES`/`DIMENSIONS`/`FACTORS` 由 JSON 生成 | `test_metric_definitions_come_from_declarative_json` |
+| C4 | 中文正则的识别率没有量化，无法判断哪些约束需要完全交给规划器字段 | 新增 `backend/tests/test_perturbation.py`：`measure()` 输出每个约束的「应识别/不应识别」命中率（现状 probe 6/6+7/7、stopping 5/5+4/4、order 3/3）；「正则漏掉的改写由规划器声明补位」有专门断言 | `tests.test_perturbation` 4 项 |
+| C1 | 两套任务模型重复：方向词表各写一份，`major_either` 的「过半」阈值在 `experiments.sufficient` 与 `hypotheses.assess` 各写一遍 | 方向词表收进 `periods.UP_WORDS/DOWN_WORDS`（investigation 与 rate_task 共用，`check_request` 现在能拦截「增长/攀升/提高」等相反方向）；新增 `rates.major(effect, delta)` 作为唯一「主要因素」判据，`sufficient` 与 `hypotheses.assess` 都调用它 | `tests.test_perturbation.SharedJudgementTests` |
+| C2 | 自动登记只覆盖整表 `all`；第二个业务的自定义分母（「已关闭工单」）要在 Python 手写 `Population` | `monthly_population` 读取数据里声明的 `populations(name, definition, condition)` 表，验证条件可执行后注册为分母；`populations` 元数据表不暴露给模型 | `test_second_business_can_declare_custom_population_in_data`、`test_bad_declared_condition_is_rejected` |
+| C5 | 真实模型回归 | `check_adaptive --arm adaptive` 复测：首轮 7/10（本轮提示词新增 `dimensions` 清单后模型把列名 `depot` 当成中文 axes 标签）→ 在 `PLAN` 里明确「axes 填题面中文维度名，字段名只放 axis_columns」→ 复测 **10 / 10** | `.insightagent/adaptive-b-round2.jsonl` |
+
+**回归**：全量 399 项通过；真实模型 `check_adaptive --arm adaptive` 10/10。
+
+**仍保留**：`investigation.py` 的 `Goal/SavedGoal` 与 `rate_task.py` 的 `RateTask/FactorPath` 两套结构尚未合并成同一模型（本轮只统一了它们共用的判据与词表）；完整合并是下一个大项。
+

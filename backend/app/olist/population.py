@@ -35,6 +35,9 @@ ORDER_POPULATIONS = {
 
 def monthly_population(db, tables) -> dict[str, Population]:
     """导入合成快照时从可信元数据识别唯一月度主表，不把题目、业务表名或参考计数写进规则。"""
+    tables = list(tables)
+    has_declarations = "populations" in dict(db.execute(
+        "SELECT name, 1 FROM sqlite_master WHERE type='table'").fetchall())
     candidates = []
     for table in tables:
         columns = db.execute("SELECT name, pk FROM pragma_table_info(?)", (table,)).fetchall()
@@ -49,8 +52,33 @@ def monthly_population(db, tables) -> dict[str, Population]:
     def quoted(name):
         return '"' + name.replace('"', '""') + '"'
 
-    return {"all": Population(f"{table} 全表按 {month} 统计，每个 {key} 一次",
-                              quoted(table), quoted(month), quoted(key))}
+    base = Population(f"{table} 全表按 {month} 统计，每个 {key} 一次",
+                      quoted(table), quoted(month), quoted(key))
+    result = {"all": base}
+    # 数据提供者可在库里用 populations 表登记自定义分母（如「已关闭工单」），
+    # 不再需要为每个新业务在 Python 里手写 Population。
+    result.update(_declared_populations(db, base, has_declarations))
+    return result
+
+
+def _declared_populations(db, base: Population, has_declarations: bool) -> dict[str, Population]:
+    """读取 populations(name, definition, condition) 声明表并验证条件可执行。"""
+    if not has_declarations:
+        return {}
+    try:
+        rows = db.execute("SELECT name, definition, condition FROM populations").fetchall()
+    except Exception:
+        return {}
+    declared: dict[str, Population] = {}
+    for name, definition, condition in rows:
+        if not isinstance(name, str) or not name or name == "all" or not condition:
+            continue
+        try:
+            db.execute(f"SELECT 1 FROM {base.source} WHERE ({condition}) LIMIT 1").fetchall()
+        except Exception as exc:
+            raise ValueError(f"分母 {name} 的筛选条件无法执行：{exc}") from None
+        declared[name] = Population(definition or name, base.source, base.month, base.entity, condition)
+    return declared
 
 
 def summary_sql(population: Population, source: str, periods: list[str], count_rule=None) -> str:

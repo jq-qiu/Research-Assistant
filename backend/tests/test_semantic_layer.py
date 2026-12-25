@@ -171,3 +171,28 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("GROUP BY o.\"order_id\"", sql)
             self.assertIn("MAX(", sql)
 
+    def test_metric_definitions_come_from_declarative_json(self):
+        # C3：指标/维度/因子声明在 semantics.json，改 JSON 即生效；结构不合法会被拒绝。
+        import json
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from app.olist.semantics import load_semantics
+
+        dims, measures, factors = load_semantics()
+        self.assertIn("late", measures)
+        self.assertIn("regions", dims)
+        self.assertIn("regions_mix", factors)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "semantics.json"
+            base = json.loads(Path("app/olist/semantics.json").read_text(encoding="utf-8"))
+            path.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
+            dims2, measures2, factors2 = load_semantics(path)
+            self.assertEqual(set(measures2), set(measures))
+            # 引用未声明维度时必须报错
+            bad = json.loads(json.dumps(base))
+            bad["measures"]["late"]["dimensions"] = ["nosuch"]
+            path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_semantics(path)
+

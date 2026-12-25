@@ -1,0 +1,99 @@
+{
+  "dimensions": {
+    "regions": {
+      "name": "买家州",
+      "aliases": [
+        "买家所在州",
+        "州",
+        "地区",
+        "区域"
+      ],
+      "effects": [
+        "买家州构成",
+        "州内比率"
+      ]
+    },
+    "basket": {
+      "name": "订单件数",
+      "aliases": [
+        "件数",
+        "单多件"
+      ],
+      "effects": [
+        "订单件数构成",
+        "同件数组内比率"
+      ]
+    },
+    "buyers": {
+      "name": "新老买家",
+      "aliases": [
+        "新老客"
+      ]
+    },
+    "categories": {
+      "name": "商品品类",
+      "aliases": [
+        "品类"
+      ]
+    }
+  },
+  "factors": {
+    "volume": "订单量",
+    "order_value": "客单价"
+  },
+  "measures": {
+    "decline": {
+      "name": "商品销售额",
+      "grain": "已签收订单",
+      "source": "K01",
+      "dimensions": [
+        "categories",
+        "regions",
+        "buyers"
+      ],
+      "description": "按下单月，不含运费。仅调查全站商品额下降。",
+      "ratio": false
+    },
+    "late": {
+      "name": "物流延迟率",
+      "grain": "已签收订单",
+      "source": "K02",
+      "dimensions": [
+        "regions",
+        "basket"
+      ],
+      "description": "按下单月统计已签收且实际与预计送达日期齐全的订单，实际送达日晚于预计日计为延迟。"
+    },
+    "bad_review": {
+      "name": "差评订单率",
+      "grain": "有效评分订单",
+      "source": "K05",
+      "dimensions": [
+        "regions",
+        "basket"
+      ],
+      "description": "按下单月统计有有效评分的已签收订单。每单取最低评分，1 至 2 星计为差评。"
+    },
+    "retention": {
+      "name": "次月留存率",
+      "grain": "首购买家",
+      "source": "K04",
+      "dimensions": [
+        "regions",
+        "basket"
+      ],
+      "description": "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。按首单的买家州和件数分组。"
+    },
+    "repurchase": {
+      "name": "复购率",
+      "grain": "首购买家",
+      "source": "K03",
+      "dimensions": [
+        "regions",
+        "basket"
+      ],
+      "description": "首笔已签收订单后 N 天内再次下单且签收。days 须填写用户指定的 1 至 365 整数天。",
+      "window": true
+    }
+  }
+}

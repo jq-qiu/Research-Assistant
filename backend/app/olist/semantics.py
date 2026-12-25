@@ -1,6 +1,8 @@
 """Olist 语义层。统一统计粒度、指标定义、数据来源、允许的分组与候选因素。"""
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -88,20 +90,6 @@ class Dimension:
     effects: tuple[str, str] | None = None
 
 
-DIMENSIONS = {
-    "regions": Dimension("买家州", ("买家所在州", "州", "地区", "区域"), ("买家州构成", "州内比率")),
-    "basket": Dimension("订单件数", ("件数", "单多件"), ("订单件数构成", "同件数组内比率")),
-    "buyers": Dimension("新老买家", ("新老客",)),
-    "categories": Dimension("商品品类", ("品类",)),
-}
-AXES = {alias: key for key, dim in DIMENSIONS.items() for alias in (dim.name, *dim.aliases)}
-RATIO_AXES = tuple(key for key, dim in DIMENSIONS.items() if dim.effects)
-FACTORS = {"volume": "订单量", "order_value": "客单价"}
-for key in RATIO_AXES:
-    mix, within = DIMENSIONS[key].effects
-    FACTORS.update({f"{key}_mix": mix, f"{key}_within": within})
-
-
 @dataclass(frozen=True)
 class Measure:
     name: str
@@ -119,15 +107,47 @@ class Measure:
         return tuple(f"{axis}_{suffix}" for axis in self.dimensions for suffix in ("mix", "within"))
 
 
-MEASURES = {
-    "decline": Measure("商品销售额", "已签收订单", "K01", ("categories", "regions", "buyers"),
-                       "按下单月，不含运费。仅调查全站商品额下降。", ratio=False),
-    "late": Measure("物流延迟率", "已签收订单", "K02", RATIO_AXES, RATIOS["late"].definition),
-    "bad_review": Measure("差评订单率", "有效评分订单", "K05", RATIO_AXES, RATIOS["bad_review"].definition),
-    "retention": Measure("次月留存率", "首购买家", "K04", RATIO_AXES, RATIOS["retention"].definition),
-    "repurchase": Measure("复购率", "首购买家", "K03", RATIO_AXES,
-                          "首笔已签收订单后 N 天内再次下单且签收。days 须填写用户指定的 1 至 365 整数天。", window=True),
-}
+SEMANTICS_FILE = Path(__file__).resolve().with_name("semantics.json")
+
+
+def load_semantics(path: Path = SEMANTICS_FILE) -> tuple[dict[str, Dimension], dict[str, Measure], dict[str, str]]:
+    """从数据文件加载维度、因子与指标声明，程序只做结构校验。
+
+    指标定义不再写死在 Python 里：换业务/改口径改 JSON 即可，加载时校验结构不变量。
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    dims: dict[str, Dimension] = {}
+    for key, item in data["dimensions"].items():
+        effects = item.get("effects")
+        dims[key] = Dimension(item["name"], tuple(item.get("aliases", ())),
+                              tuple(effects) if effects else None)
+    factors = dict(data["factors"])
+    for key, dim in dims.items():
+        if dim.effects:
+            mix, within = dim.effects
+            factors.setdefault(f"{key}_mix", mix)
+            factors.setdefault(f"{key}_within", within)
+    measures: dict[str, Measure] = {}
+    for code, item in data["measures"].items():
+        dimensions = tuple(item["dimensions"])
+        if not set(dimensions) <= set(dims):
+            raise ValueError(f"指标 {code} 引用了未声明的维度：{set(dimensions) - set(dims)}")
+        ratio = bool(item.get("ratio", True))
+        if ratio and not all(dims[d].effects for d in dimensions):
+            raise ValueError(f"比率指标 {code} 的维度必须声明 effects")
+        if code in RATIOS and RATIOS[code].name != item["name"] and not item["name"].startswith("复购"):
+            # repurchase 的展示名含观察天数（"N 天复购率"），其余与计算 SQL 的登记名一致。
+            raise ValueError(f"指标 {code} 的名称与计算 SQL 的登记名不一致")
+        measures[code] = Measure(item["name"], item["grain"], item["source"], dimensions,
+                                 item["description"], ratio=ratio, window=bool(item.get("window", False)))
+    if set(measures) != set(data["measures"]):
+        raise ValueError("指标声明不完整")
+    return dims, measures, factors
+
+
+DIMENSIONS, MEASURES, FACTORS = load_semantics()
+AXES = {alias: key for key, dim in DIMENSIONS.items() for alias in (dim.name, *dim.aliases)}
+RATIO_AXES = tuple(key for key, dim in DIMENSIONS.items() if dim.effects)
 
 
 def glossary() -> str:

@@ -73,6 +73,15 @@ def matches(scope: dict, rows: list) -> bool:
     return change > 0 if scope["direction"] == "up" else change < 0
 
 
+def major(effect, delta) -> bool:
+    """「主要因素」判据：贡献与总变化同向且至少为总变化的一半。
+
+    两套调查（月度 hypotheses 与两期 rates/experiments）共用同一阈值定义，
+    避免同一判据各写一份阈值。
+    """
+    return bool(delta) and effect * delta > 0 and 2 * abs(effect) >= abs(delta)
+
+
 def components(rows: list, groups: list) -> list[tuple[str, Fraction, Fraction]]:
     """先按基期组内率替换样本占比，再替换组内率。仅出现一期的组只计构成变化。"""
     if (len({g[0] for g in groups}) != len(groups) or

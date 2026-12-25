@@ -287,3 +287,42 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
             await self.compare(sql, catalog, population="delivered", **options)
         with self.assertRaisesRegex(ToolError, "应有 3，实际 1"):
             await self.compare(sql, catalog, **options)
+
+class DeclaredPopulationTests(unittest.TestCase):
+    def test_second_business_can_declare_custom_population_in_data(self):
+        # C2：第二个业务可在库里用 populations 表登记自定义分母（如「已关闭工单」），
+        # 不必在 Python 里手写 Population。
+        import sys
+        from pathlib import Path as _Path
+        from tempfile import TemporaryDirectory
+        sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "evals"))
+        from check_unseen_db import build
+
+        ddl = """CREATE TABLE tickets(ticket_id INTEGER PRIMARY KEY, month TEXT, team TEXT, state TEXT);
+        INSERT INTO tickets VALUES (1,'2025-01','A','closed'),(2,'2025-01','A','open'),
+                                   (3,'2025-02','A','closed'),(4,'2025-02','A','closed');
+        CREATE TABLE populations(name TEXT, definition TEXT, condition TEXT);
+        INSERT INTO populations VALUES ('closed','已关闭工单','state=' || char(39) || 'closed' || char(39));"""
+        with TemporaryDirectory() as directory:
+            catalog = build(_Path(directory), "tickets", ddl)
+            self.assertIn("closed", catalog.populations)
+            population = catalog.populations["closed"]
+            self.assertIn("closed", population.condition)
+            self.assertEqual(population.month, '"month"')
+            self.assertEqual(population.entity, '"ticket_id"')
+
+    def test_bad_declared_condition_is_rejected(self):
+        import sys
+        from pathlib import Path as _Path
+        from tempfile import TemporaryDirectory
+        sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "evals"))
+        from check_unseen_db import build
+
+        ddl = """CREATE TABLE tickets(ticket_id INTEGER PRIMARY KEY, month TEXT, team TEXT, state TEXT);
+        INSERT INTO tickets VALUES (1,'2025-01','A','closed');
+        CREATE TABLE populations(name TEXT, definition TEXT, condition TEXT);
+        INSERT INTO populations VALUES ('bad','坏条件','no_such_column=1');"""
+        with TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                build(_Path(directory), "tickets-bad", ddl)
+

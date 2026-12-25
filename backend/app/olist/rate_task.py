@@ -14,7 +14,7 @@ from app.tools.registry import AskModel, InvalidPlan, RepairablePlan
 from .catalog import Catalog
 from .order_hit import order_count
 from .measurement import measurement_rule
-from .periods import earlier, rate_comparison, specified_periods
+from .periods import DOWN_WORDS, UP_WORDS, earlier, rate_comparison, specified_periods
 from .rate_memory import STATE, follow_rate
 
 
@@ -66,6 +66,7 @@ direction 按问题要验证的方向选择 up 或 down。periods 依次为基�
 如果提供了 required_periods，必须原序照抄，不得按日期重新排序。
 axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算型分组填主要来源字段。
 dimensions 是从快照实测出的低基数候选字段（含 distinct 与 join 路径），优先从这些字段中选分组；
+axes 填题面里的中文维度名（如“仓库”），字段名（如 depot）只放进 axis_columns，不要混用；
 按某个月份统计是比较的时间口径，绝不能把期次、月份或日期本身当成分组维度。只保留解释变化的业务字段。
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
 stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 model，贡献最大不等于解释了一半。
@@ -95,7 +96,7 @@ def compact(text):
 def check_request(task: RateTask, question: str) -> dict:
     comparison = rate_comparison(task.periods, question)
     # 仅在方向明确且单一时拦截相反的声明，不把混合方向的探索性问题当作单一方向。
-    directions = {direction for direction, pattern in (("up", "上升|升高|上涨"), ("down", "下降|降低|下跌"))
+    directions = {direction for direction, pattern in (("up", UP_WORDS), ("down", DOWN_WORDS))
                   if re.search(pattern, question)}
     if len(directions) == 1 and task.direction not in directions:
         raise ToolError("调查方向与用户问题不一致，请保留题目希望验证的方向。")

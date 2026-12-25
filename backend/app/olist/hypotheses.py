@@ -45,7 +45,7 @@ def assess(scope: dict, evidence: list[dict]) -> list[dict]:
             status = "neutral"
         elif effect * delta < 0:
             status = "opposed"
-        elif scope.get("major") and 2 * abs(effect) < abs(delta):
+        elif scope.get("major") and not rates.major(effect, delta):
             status = "minor"
         else:
             status = "supported"

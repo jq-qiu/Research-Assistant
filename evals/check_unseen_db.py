@@ -32,8 +32,10 @@ def build(directory, name, ddl):
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(ddl)
         # 只处理下方固定的合成库。模型可见结构和行数，看不到插入语句、评测答案或版本表。
+        # populations 是数据提供者的分母声明（元数据），不作为数据表暴露给模型。
         schema = {table: {"ddl": sql, "rows": db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]}
-                  for table, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='table'")}
+                  for table, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='table'")
+                  if table != "populations"}
         populations = monthly_population(db, schema)
         db.execute("CREATE TABLE manifest(version TEXT)")
         db.execute("INSERT INTO manifest VALUES (?)", (name,))
