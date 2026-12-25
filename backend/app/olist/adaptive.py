@@ -12,7 +12,7 @@ from . import coverage
 from . import checks as checks_mod
 from .catalog import Catalog
 from .experiment_review import review
-from .experiments import consistent, experiment_tools, reconcile, requires_probe, sufficient, totals
+from .experiments import consistent, experiment_tools, probe_intent, reconcile, sufficient, totals
 from .population import validate_sample
 from .rate_memory import remember, scope_only
 from .rates import matches, points, rate
@@ -157,9 +157,7 @@ def verify(scope, evidence, gaps):
         if carry:
             probe_required = carry["probe"]
         else:
-            probe_required = requires_probe(scope["question"], args["probe_request"])
-            if args.get("probe_required") is not None:
-                probe_required = probe_required or args["probe_required"]
+            probe_required = probe_intent(scope["question"], args["probe_request"], args.get("probe_required"))
         if data["probe_required"] != probe_required:
             raise ToolError("复查要求与当前问题不符，请按当前口径重查。")
         probe_target = args.get("probe_target")
@@ -178,27 +176,22 @@ def verify(scope, evidence, gaps):
             checks.append(checks_mod.unused("分组与复查对账", "比较窗口阻断，未进行分组归因"))
             return Review("window_sensitive", "\n".join(lines), facts=(data,), sources=((start,),),
                           checks=tuple(checks))
-    groups, probes = {}, set()
-    reached = False
-    from .progress import TaskSpec, evaluate
+    from .progress import TaskSpec, evaluate, walk
+    state = walk(evidence, start, chain_samples, path, rows, confirmed=confirmed,
+                 probe_target=args.get("probe_target"))
+    if state.error:
+        # 这类错误来自模型的取证（分组重复、复查对象不符、顺序违规），应作为反馈让模型改正，
+        # 而不是当作澄清问题展示给用户。
+        return Review("inconsistent_experiment", feedback=state.error)
+    groups, probes, reached = state.groups, state.probes, state.reached
     try:
         for i, item in enumerate(evidence[start:], start+1):
             if item["name"] == "compare_rate":
-                # 同一证据链里重复查询同一口径，跳过即可（已由 sample 使用最新参数）。
                 continue
             params, fact = item["arguments"], item["data"]
-            if not confirmed:
-                raise ToolError("变化前提不成立，不能继续归因。")
-            if item["name"] == "test_factor":
-                axis = params["axis"]
-                tested = {g[0] for g in groups.values()}
-                if params["sample_id"] not in chain_samples or axis in tested:
-                    raise ToolError("分组重复或与汇总不是同一批样本。")
-                if reason := path.blocked(axis, tested, reached):
-                    raise ToolError(reason)
-                mix, within, driver = consistent(rows, fact["rows"])
-                reached |= sufficient(path.criterion(params["hypothesis"]), rows, mix, within)
-                groups[i] = (axis, driver)
+            if i in groups:
+                axis, driver = groups[i]
+                mix, within, _ = consistent(rows, fact["rows"])
                 label = args["axes"]["ab".index(axis)]
                 mixing = params["hypothesis"] == "mix"
                 effect = mix if mixing else within
@@ -206,23 +199,12 @@ def verify(scope, evidence, gaps):
                 lines.extend(["", f"按{label}检验{'样本构成' if mixing else '组内比率'}变化，结果为{verdict}。[{i}]",
                               f"样本构成贡献 {points(mix)}，组内变化贡献 {points(within)}。",
                               f"同向贡献最大的组为 {driver.label}，贡献 {points(driver.contribution)}。"])
-            elif item["name"] == "probe_driver":
-                parent = params["test_id"]
-                if parent not in groups or parent in probes:
-                    raise ToolError("复查缺少对应分组或重复执行。")
-                if args.get("probe_target") and groups[parent][0] != args["probe_target"]:
-                    raise ToolError("复查的不是用户指定的分组，请对正确分组调用 probe_driver。")
-                driver = groups[parent][1]
-                reconcile(driver, rows, fact["rows"])
-                probes.add(parent)
+            elif item["name"] == "probe_driver" and params["test_id"] in probes:
+                driver = groups[params["test_id"]][1]
                 old, new = map(rate, fact["rows"])
                 trend = "持平" if old == new else "仍成立" if (new-old) * delta > 0 else "反转"
                 lines.extend([f"剔除 {driver.label} 后趋势{trend}。[{i}]", *stats(fact["rows"], i)])
-            else:
-                raise ToolError("存在无法核实的证据。")
     except ToolError as exc:
-        # 这类错误来自模型的取证（分组重复、复查对象不符、顺序违规），应作为反馈让模型改正，
-        # 而不是当作澄清问题展示给用户。
         return Review("inconsistent_experiment", feedback=str(exc))
     progress = evaluate(TaskSpec.from_scope(scope, evidence), evidence)
     if not confirmed:

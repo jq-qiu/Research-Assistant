@@ -6,6 +6,8 @@ TaskSpec 是绑定后的任务视图（来自 scope）；TaskProgress 只根据�
 
 from dataclasses import dataclass, field, replace
 
+from app.tools.base import ToolError
+
 from .experiments import consistent, sufficient, totals
 from .rate_task import FactorPath
 
@@ -104,6 +106,90 @@ def sample_chain(evidence: list[dict]) -> tuple[int | None, set[int]]:
 
 
 
+@dataclass
+class Walk:
+    """一次证据遍历的结果。verify 与 evaluate 共用同一份判定。"""
+
+    groups: dict = field(default_factory=dict)   # 证据编号 -> (axis, driver)
+    probes: set = field(default_factory=set)     # 父 test 证据编号
+    reached: bool = False
+    error: str = ""                              # 取证违规，应反馈给模型改正
+
+
+def walk(evidence: list[dict], start: int, chain: set[int], path: FactorPath, rows: list,
+         *, confirmed: bool, probe_target: str | None = None, strict: bool = True,
+         verify_numbers: bool = True) -> Walk:
+    """按证据顺序重放 test_factor / probe_driver。
+
+    strict=True（verify）遇到第一条违规就停并记录 error；
+    strict=False（evaluate）跳过不合规的条目继续算，只用于容错估计进度。
+    """
+    from .experiments import reconcile
+
+    result = Walk()
+    for index, item in enumerate(evidence[start:], start + 1):
+        if item["name"] == "compare_rate":
+            continue
+        params, fact = item["arguments"], item["data"]
+        if not confirmed:
+            if strict:
+                result.error = "变化前提不成立，不能继续归因。"
+                return result
+            continue
+        if item["name"] == "test_factor":
+            axis = params["axis"]
+            tested = {g[0] for g in result.groups.values()}
+            if params.get("sample_id") not in chain or axis in tested:
+                if strict:
+                    result.error = "分组重复或与汇总不是同一批样本。"
+                    return result
+                continue
+            blocked = path.blocked(axis, tested, result.reached)
+            if blocked:
+                if strict:
+                    result.error = blocked
+                    return result
+                continue
+            try:
+                mix, within, driver = consistent(rows, fact["rows"])
+            except ToolError as exc:
+                if strict:
+                    result.error = str(exc)
+                    return result
+                continue
+            result.reached = result.reached or sufficient(
+                path.criterion(params["hypothesis"]), rows, mix, within)
+            result.groups[index] = (axis, driver)
+        elif item["name"] == "probe_driver":
+            parent = params["test_id"]
+            if parent not in result.groups or parent in result.probes:
+                if strict:
+                    result.error = "复查缺少对应分组或重复执行。"
+                    return result
+                continue
+            if probe_target and result.groups[parent][0] != probe_target:
+                if strict:
+                    result.error = "复查的不是用户指定的分组，请对正确分组调用 probe_driver。"
+                    return result
+                # 非严格模式仍记录该复查，供 evaluate 报 wrong_probe_target。
+                result.probes.add(parent)
+                continue
+            if verify_numbers:
+                try:
+                    reconcile(result.groups[parent][1], rows, fact["rows"])
+                except ToolError as exc:
+                    if strict:
+                        result.error = str(exc)
+                        return result
+                    continue
+            result.probes.add(parent)
+        else:
+            if strict:
+                result.error = "存在无法核实的证据。"
+                return result
+    return result
+
+
 def evaluate(task: TaskSpec, evidence: list[dict]) -> TaskProgress:
     """纯函数：只读任务定义与有效证据，返回当前完成情况。"""
     progress = TaskProgress()
@@ -133,33 +219,21 @@ def evaluate(task: TaskSpec, evidence: list[dict]) -> TaskProgress:
         return progress
 
     path = task.path()
-    # 同一口径链上所有 compare_rate 编号都代表同一批样本（与 verify 共用 sample_chain）。
+    # 与 verify 共用同一份证据遍历（progress.walk）：同一口径链上的编号都算同一批样本。
     chain = chain_from_evidence or {start}
-    groups: dict[int, str] = {}
-    probes: set[int] = set()
-    reached = False
+    state = walk(evidence, start, chain, path, rows, confirmed=True,
+                 probe_target=probe_target, strict=False, verify_numbers=False)
+    groups = {i: axis for i, (axis, _) in state.groups.items()}
+    probes = state.probes
+    reached = state.reached
     for index, item in enumerate(evidence[start:], start + 1):
-        if item["name"] == "compare_rate":
-            continue
-        if item["name"] == "test_factor":
-            axis = item["arguments"]["axis"]
-            tested = set(groups.values())
-            if item["arguments"].get("sample_id") not in chain or axis in tested:
-                continue
-            if path.blocked(axis, tested, reached):
-                continue
-            mix, within, _ = consistent(rows, item["data"]["rows"])
-            reached = reached or sufficient(path.criterion(item["arguments"]["hypothesis"]), rows, mix, within)
-            groups[index] = axis
+        if index in groups:
+            axis = groups[index]
             progress.completed.append(f"test_factor:{item['arguments']['hypothesis']}:{axis}")
-        elif item["name"] == "probe_driver":
-            parent = item["arguments"]["test_id"]
-            if parent not in groups:
-                continue
-            probes.add(parent)
-            progress.completed.append(f"probe_driver:{groups[parent]}")
-            if probe_target and groups[parent] != probe_target:
-                progress.reason = "wrong_probe_target"
+    for parent in sorted(probes):
+        progress.completed.append(f"probe_driver:{groups[parent]}")
+        if probe_target and groups[parent] != probe_target:
+            progress.reason = "wrong_probe_target"
 
     tested_axes = set(groups.values())
     axes = task.axes or ("a",)

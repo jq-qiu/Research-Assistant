@@ -434,3 +434,17 @@ cd backend
 **回归**：全量 367 项通过；93 项相关测试通过。
 
 **本轮方法**：用真实工具（`compare_rate`/`test_factor`/`probe_driver`）产出的证据，逐组合对比 `verify` 与 `evaluate` 的 `code`/`can_finish`/`reason`，而不是只跑单测。
+
+---
+
+## 第十七轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R32 | `verify` 与 `progress.evaluate` 各自实现一遍「按证据顺序重放 `test_factor` / `probe_driver`」的规则（重复维度、样本链、顺序约束 `path.blocked`、复查目标、数值对账），R26/R31 的分叉都源于此 | `progress.walk(...) -> Walk` 成为唯一遍历：`verify` 用 `strict=True` 取第一个违规作 `feedback`，`evaluate` 用 `strict=False` 跳过不合规条目估进度；`verify` 只负责渲染文案 | `test_walk_reports_first_violation_only_in_strict_mode`、`test_verify_and_evaluate_share_one_evidence_walk`；99 项相关 + 全量 372 项 |
+| R33 | `probe_required` 的推导在 `experiments.compare` 与 `adaptive.verify` 各写一份，且 `probe_required or spec.probe_required` 会让规划器声明 `True` 覆盖用户明确否定（「不用去掉重点组」） | 新增 `experiments.probe_intent(question, probe_request, declared)`：正则命中即真；规划器声明只在正则未识别**且** `probe_denied(question)` 为假时补位，两处共用 | `test_planner_declared_probe_required_cannot_override_negation`、`test_probe_intent_distinguishes_filter_negation_and_recheck` |
+
+**回归**：全量 372 项通过。
+
+**本轮方法**：先做「同一判断是否有多份实现」的检索（`grep` 判定关键词），把 `walk` 与 `probe_intent` 各收成一份；`verify` 与 `evaluate` 现在共享遍历、`compare` 与 `verify` 共享复查意图。
+

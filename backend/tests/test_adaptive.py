@@ -408,6 +408,46 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         bound = bind_task(task, "调查取消率上升，按州分组", self.catalog)
         self.assertTrue(bound["probe_required"])
 
+    def test_planner_declared_probe_required_cannot_override_negation(self):
+        from app.olist.experiments import probe_intent
+        self.assertFalse(probe_intent("调查取消率上升，不用去掉重点组", "", True))
+        self.assertFalse(probe_intent("调查取消率上升，不需要对重点组做剔除复查", "", True))
+        self.assertTrue(probe_intent("调查取消率上升，按州分组", "", True))
+        self.assertTrue(probe_intent("调查取消率上升，剔除重点组复查", "", False))
+
+    def test_verify_and_evaluate_share_one_evidence_walk(self):
+        # verify 与 evaluate 的判定必须同源：同一份证据得到同样的惩罚/放行结论。
+        from app.olist import progress
+        review = verify({"question": "调查取消率上升，按州分组"}, [], set())
+        self.assertEqual(review.code, "missing_sample")
+        self.assertFalse(progress.walk([], 0, set(), progress.TaskSpec(
+            metric="取消率", population="all", direction="up", baseline="2018-01", target="2018-02",
+            axes=("州",), probe_required=False, probe_target=None, stop_when="model",
+            order="free", stop="model").path(), [], confirmed=True).groups)
+
+    def test_walk_reports_first_violation_only_in_strict_mode(self):
+        from app.olist.progress import TaskSpec, walk
+        spec = TaskSpec(metric="取消率", population="all", direction="up", baseline="2018-01",
+                        target="2018-02", axes=("州",), probe_required=False, probe_target=None,
+                        stop_when="model", order="free", stop="model")
+        rows = [("2018-01", 10, 2, "无", 10, 10, 10, 10), ("2018-02", 10, 4, "无", 10, 10, 10, 10)]
+        evidence = [
+            {"name": "compare_rate", "arguments": {"axes": ["州"]},
+             "data": {"confirmed": True, "probe_required": False, "rows": rows, "sample_key": "k"}},
+            {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a", "hypothesis": "mix"},
+             "data": {"rows": [["A", 10, 2, 10, 4]]}},
+            {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a", "hypothesis": "within"},
+             "data": {"rows": [["A", 10, 2, 10, 4]]}},
+            {"name": "probe_driver", "arguments": {"test_id": 2}, "data": {"rows": []}},
+        ]
+        strict = walk(evidence, 1, {1}, spec.path(), rows, confirmed=True)
+        self.assertIn("分组重复", strict.error)
+        self.assertEqual(strict.probes, set())
+        lenient = walk(evidence, 1, {1}, spec.path(), rows, confirmed=True, strict=False,
+                       verify_numbers=False)
+        self.assertEqual(lenient.error, "")
+        self.assertEqual(len(lenient.groups), 1)
+
     def test_planner_declared_choice_fills_unsupported_phrasing(self):
         from app.olist.rate_task import RateTask, bind_task
         task = RateTask.model_validate(dict(

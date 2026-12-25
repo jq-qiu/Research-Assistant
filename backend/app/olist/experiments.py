@@ -79,6 +79,23 @@ def requires_probe(question: str, quote: str = "") -> bool:
     return requested
 
 
+def probe_denied(question: str) -> bool:
+    """用户是否明确否定了剔除重点组复查（如「不用去掉重点组」）。"""
+    text = "".join(question.split())
+    return any(re.search(_DENY + _REMOVE, clause)
+               or re.search(_DENY + r"(?:对|把|将).{0,18}" + _REMOVE, clause)
+               for clause in re.split(r"[，,。；;！？]", text) if clause)
+
+
+def probe_intent(question: str, probe_request: str = "", declared: bool | None = None) -> bool:
+    """复查意图的唯一来源：正则读原话为准，规划器声明仅在正则未识别且非否定时补位。"""
+    if requires_probe(question, probe_request):
+        return True
+    if declared is True and not probe_denied(question):
+        return True
+    return False
+
+
 def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule: CountRule | MeasurementRule | None = None) -> str:
     if any(not label.strip() or not label.isprintable() or len(label) > 42 or "[" in label
            for label in [spec.metric, *spec.axes]):
@@ -192,10 +209,8 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         if carry:
             probe_required = carry["probe"]
         else:
-            probe_required = requires_probe(ctx.question, spec.probe_request)
-            if spec.probe_required is not None:
-                # 规划器声明与正则冲突时以正则（读用户原话）为准；声明仅在正则漏识别时补位。
-                probe_required = probe_required or spec.probe_required
+            # 正则（读用户原话）为准，规划器声明仅在正则未识别且非否定时补位。
+            probe_required = probe_intent(ctx.question, spec.probe_request, spec.probe_required)
         check_request(spec, ctx.question)
         comparison, path = constraints(ctx.question, spec.periods, spec.axes, spec.stop_when, carry)
         if not catalog.populations:
