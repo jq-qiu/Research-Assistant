@@ -56,7 +56,7 @@
 | P14 ✅ | 单次运行内上下文只增不减 | `state.messages` 每批 append，仅单条 12,000 字符上限 | C | Token 有上限、长调查可完成 |
 | P15 | 无数据保留/清理策略 | `runs.sqlite3`、`checkpoints/` 无 TTL | G（低优） | 写进边界，演示前不处理 |
 | P16 | 沙箱并发与全局并发互相打架 | `executor.py` 信号量 3，`sandbox.py` 每次新建池 | G（低优） | 记录为已知不一致 |
-| P17 | 报告句子本身无结构化校验 | `docs/runtime-v1.md` 自认「尚未逐句核查」 | F | 报告数字全有引用且可回放 |
+| P17 ✅ | 报告句子本身无结构化校验 | 实为两处报告都程序拼接（`adaptive.py` / `general.py`），模型 reviewer 只判通过或补算 | F 已澄清 | 报告数字全有引用且可回放 |
 | P18 | 无成本计量，只能报 token | `usage.py` 无单价字段 | G（低优） | 报 token 即可，注明未计费 |
 | P19 ✅ | `prepared()` 会短路模型的自主选择 | `loop.py:191` 任一预填步骤即走 `prepared`，`step_policy` 收窄到 ready | F | 混合计划下模型仍能决策 |
 | P20 ✅ | 约束冲突未执行前统一检查 | 单位不一致靠 `hit_condition.py` 局部拦截，筛选用地区冲突无统一入口 | C | 「只看 SP 州又取消地区限制」在执行前被拒 |

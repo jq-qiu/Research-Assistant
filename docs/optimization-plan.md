@@ -532,3 +532,11 @@ cd backend
 
 **回归**：全量 385 项通过。
 
+---
+
+## 第二十四轮迭代（清单收尾核对）
+
+- **P17 更正**：此前文档写「通用表格模式最终文字由模型输出」，核对代码后确认 `tools/general.py::verify_general` 已由程序拼接报告 `lines`，模型 `reviewer` 只决定通过/补算。已改 `docs/limitations.md` 与 `docs/master-plan.md`，标注 P17 澄清（无需改代码）。
+- **P9 / P15 / P16 / P18**：按清单「写进边界」的处置，核对 `docs/limitations.md` 的边界清单与工程层局限表，四条均有明确声明（SQLite 单进程、无 TTL、沙箱并发串行化、只报 token 不计费）。
+- **`check_branching` 与 `turn_limit`**：本轮真机复跑 4 / 4 通过，未再出现该波动；文档已说明它属于模型在审核被拒后的重试策略波动、非代码路径缺陷。
+
