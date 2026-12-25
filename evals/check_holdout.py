@@ -93,7 +93,20 @@ async def run(args):
                     required = ("compare_rate", "test_factor")
                 else:
                     required = ()
+                def execution_check(r, case=case, counts=counts, groups=groups):
+                    # B4：execution 列不再恒为 not_available。这里只用「理解/执行」类判据
+                    # （方向、期间、两期计数、分组计数），报告文本是否逐行匹配留给 report 列。
+                    verdict = score(case, r, counts=counts, groups=groups)
+                    if verdict == "通过":
+                        return True, "两期与分组计数与独立期望一致"
+                    if verdict in {"理解错误", "计算错误", "执行失败"}:
+                        return False, f"独立评分：{verdict}"
+                    if verdict == "澄清错误":
+                        return False, "缺字段题未在取证前澄清"
+                    return True, "证据计数与独立期望一致（报告问题另记 report 列）"
+
                 columns = classify(result, Expectation(required, "subset") if required else None,
+                                   execution_check=execution_check,
                                    report_check=lambda r: "" if score(case, r, counts=counts, groups=groups) == "通过"
                                    else score(case, r, counts=counts, groups=groups))
                 scores[verdict] += 1

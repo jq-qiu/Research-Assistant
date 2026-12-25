@@ -18,6 +18,9 @@ def remember(scope: dict, evidence: list[dict]) -> dict:
     task = {k: v for k, v in scope["inputs"]["compare_rate"].items() if k != "carry"}
     tests = [{"axis": e["arguments"]["axis"], "hypothesis": e["arguments"]["hypothesis"],
               "sufficient": e["data"]["sufficient"]} for e in evidence[pos+1:] if e["name"] == "test_factor"]
+    # Level 3 事后追加的维度也算已检验的假设，追问时不能重复检验同一列。
+    tests.extend({"column": e["arguments"]["column"], "sufficient": e["data"].get("sufficient", False)}
+                 for e in evidence[pos+1:] if e["name"] == "test_dimension")
     return {"rate_task": task, "comparison": data["comparison"], "factor_path": data["factor_path"],
             **({"measurement_check": data["measurement_check"]} if data.get("measurement_check") else {}),
             "probe_required": data["probe_required"],

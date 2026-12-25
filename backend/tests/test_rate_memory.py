@@ -331,3 +331,23 @@ class RateMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sample["rows"][1][1:3], [2, 1])
         self.assertIn("有明细", sample["population"]["definition"])
         self.assertEqual(self.session.read(1)[2]["rate_task"]["population"], "delivered_items")
+
+class ExtraDimensionMemoryTests(unittest.TestCase):
+    def test_remember_keeps_after_the_fact_dimension(self):
+        from app.olist.rate_memory import remember
+        evidence = [
+            {"name": "compare_rate", "arguments": {}, "data": {
+                "comparison": {"baseline": "2025-01", "target": "2025-02", "lag": None},
+                "factor_path": {"order": "free", "stop": "model"}, "probe_required": False,
+                "confirmed": True, "rows": [("2025-01", 10, 2, "无"), ("2025-02", 10, 8, "无")]}},
+            {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a", "hypothesis": "mix"},
+             "data": {"sufficient": False}},
+            {"name": "test_dimension", "arguments": {"sample_id": 1, "column": "order_status"},
+             "data": {"sufficient": True}},
+        ]
+        scope = {"inputs": {"compare_rate": {"axes": ["州"]}}}
+        memory = remember(scope, evidence)
+        self.assertEqual([t.get("column") for t in memory["findings"]["tests"] if "column" in t],
+                         ["order_status"])
+        self.assertEqual(len(memory["findings"]["tests"]), 2)
+

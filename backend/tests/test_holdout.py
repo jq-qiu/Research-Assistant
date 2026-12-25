@@ -71,3 +71,21 @@ class HoldoutTests(unittest.TestCase):
         # 第 [2] 行缺失引用：报告列应判计算错误
         self.assertEqual(score(case, result, counts=counts, groups=groups), "计算错误")
 
+    def test_holdout_execution_column_is_decidable(self):
+        # B4：execution 列不再恒为 not_available——给 classify 传 execution_check 后
+        # 通过 / 计算错误 / 理解错误 都各自有结论。
+        from four_axis import classify
+        from trajectory import Expectation
+
+        case = TRIALS[0]
+
+        def check(verdict):
+            return lambda r: (verdict == "通过", f"独立评分：{verdict}")
+
+        good = SimpleNamespace(status="completed", answer="", evidence=[], reason="")
+        columns = classify(good, Expectation(("compare_rate",), "subset"), execution_check=check("通过"))
+        self.assertEqual(columns["execution"]["result"], "passed")
+        bad = classify(good, Expectation(("compare_rate",), "subset"), execution_check=check("计算错误"))
+        self.assertEqual(bad["execution"]["result"], "failed")
+        self.assertIn("计算错误", bad["execution"]["detail"])
+

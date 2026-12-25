@@ -554,3 +554,17 @@ cd backend
 
 **回归**：全量 388 项通过。
 
+---
+
+## 第二十六轮迭代（B 组：接通 Level 3 与四列归因）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| B1 | `test_dimension` 的 `sufficient` 恒为 False：`path.criterion("mix")` 在 `stop=model` 时返回 `"model"`，不在 `effects` 里 | `sufficient` 增加 `hypothesis` 参数，`model/tested` 保留原语义（返回 False，保证 `explicit_stop` 不误触）；`test_dimension` 的展示字段改用通用阈值 `major_either` | `tests/test_progress.py`、`tests/test_adaptive.py` |
+| B2 | `rate_memory.remember` 不记 `test_dimension` 发现，追问会把追加维度当没查过 | `tests` 增加 `{"column", "sufficient"}` 条目 | `test_remember_keeps_after_the_fact_dimension` |
+| B3 | `adaptive_grading.check_report` 遇到 `test_dimension` 证据落到 `else: 引用关系不符`，带追加维度的正确报告被打回 | 新增 `dimension_patterns()`，按 `adaptive.py` 同款文案模板逐行核对（`按事后追加维度 {column} 检验…`） | `test_report_with_after_the_fact_dimension_passes_grader`（端到端跑完整链路） |
+| B4 | `execution` 列在 holdout 恒为 `not_available`（`expected_value=None`） | `four_axis.classify` 增加 `execution_check` 回调；`check_holdout` 用独立计数判据传进去，`execution` 列为 passed/failed | `test_holdout_execution_column_is_decidable` |
+| B5 | Olist 真业务维度 `payment_type`/`product_category_name`/`seller_state` 走一对多路径全部 `groupable=False`，Level 3 无法追加 | `Candidate` 增加 `aggregate` 标记与 `aggregate_sql()`：按实体 `MAX(attr) GROUP BY 实体` 聚合后再 join，不放大样本；`test_dimension` 与 `compile_sample` 都接受 `aggregate` 维度 | `test_fanout_dimension_gets_aggregate_form`；真实 Olist 上 `payment_type` 聚合后 99440 实体唯一一行 |
+
+**回归**：全量 392 项通过。
+

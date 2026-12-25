@@ -17,7 +17,7 @@ def _col(value, detail=""):
 
 
 def classify(result, expectation: Expectation | None = None, *, expected_value=None,
-             report_check=None):
+             report_check=None, execution_check=None):
     """从一次运行结果生成四列结论。
 
     - understanding：是否在查询前正确理解/澄清了任务（缺字段时应先澄清）
@@ -46,7 +46,11 @@ def classify(result, expectation: Expectation | None = None, *, expected_value=N
             "invalid_plan", "task_mismatch", "protocol_error", "invalid_verdict"} else _col("passed", "进入执行")
     else:
         understanding = _col("failed", f"未完成：{result.status}")
-    if expected_value is None:
+    if execution_check is not None:
+        # 期望值形状不适合直接比较时，交给调用方的独立判据函数（返回 (bool, detail)）。
+        ok, detail = execution_check(result)
+        execution = _col("passed" if ok else "failed", detail)
+    elif expected_value is None:
         execution = _col("not_available", "没有独立期望值")
     else:
         actual = _actual_value(result)

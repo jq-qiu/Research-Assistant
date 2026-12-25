@@ -244,9 +244,16 @@ def consistent(rows, groups):
     return sum(p[1] for p in parts), sum(p[2] for p in parts), driver
 
 
-def sufficient(rule, rows, mix, within):
+def sufficient(rule, rows, mix, within, *, hypothesis="mix"):
+    """按停止判据判断当前检验是否达到「主要因素」。
+
+    rule 为 model / tested 表示没有固定的「过半」判据，返回 False（是否继续由模型决定，
+    evaluate 的 explicit_stop 也必须保持 False）。只要显式判据才可能返回 True。
+    追加维度（test_dimension）的展示字段与 test_factor 共用同一函数。
+    """
     delta = rate(rows[1]) - rate(rows[0])
-    effects = {"major_mix": (mix,), "major_within": (within,), "major_either": (mix, within)}
+    effects = {"major_mix": (mix,), "major_within": (within,), "major_either": (mix, within),
+               "tested": (mix, within)}
     return any(v * delta > 0 and 2 * abs(v) >= abs(delta) for v in effects.get(rule, ()))
 
 
@@ -414,9 +421,10 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
                 or not tested_axes or not set("ab"[:len(spec.axes)]) <= tested_axes):
             raise ToolError("追加维度只用于未限定顺序和停止条件、且已查完已声明维度的调查。")
         candidate = next((c for c in dims.candidates(catalog)
-                          if c.column.lower() == args.column.lower() and c.groupable), None)
+                          if c.column.lower() == args.column.lower()
+                          and (c.groupable or c.aggregate)), None)
         if candidate is None:
-            raise ToolError("该字段不在可分组候选维度中，请从候选维度清单选择 groupable 的字段。")
+            raise ToolError("该字段不在候选维度中，请从候选维度清单选择 groupable 或 aggregate 的字段。")
         tested = {e["arguments"].get("column", "").lower() for e in ctx.evidence
                   if e["name"] == "test_dimension"
                   and e["arguments"].get("sample_id") == args.sample_id}
@@ -424,10 +432,15 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
             raise ToolError("该维度已检验，直接使用已有结果。")
         population = catalog.populations.get(spec.population) or next(iter(catalog.populations.values()))
         base_table, entity, _ = dims._base(population)
-        joins = candidate.joins_sql(base_table)
         base_ref = f"{dims.quoted(base_table)}"
-        dim_sql = (f"SELECT {base_ref}.{dims.quoted(entity)} AS entity, "
-                   f"{candidate.value_sql()} AS label FROM {base_ref} {joins}".strip())
+        if candidate.aggregate:
+            # 一对多维度：先按实体取代表值再 join，避免放大样本（每个实体仍只有一行）。
+            dim_sql = ("SELECT agg.entity AS entity, agg.label AS label FROM "
+                       + candidate.aggregate_sql(base_table, entity) + " agg")
+        else:
+            joins = candidate.joins_sql(base_table)
+            dim_sql = (f"SELECT {base_ref}.{dims.quoted(entity)} AS entity, "
+                       f"{candidate.value_sql()} AS label FROM {base_ref} {joins}".strip())
         start, end = spec.periods
         fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog, ctx.question)}),
             dim AS ({dim_sql})
@@ -442,7 +455,8 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         hypothesis = "mix"
         fact.update(mix=points(mix), within=points(within), leading=driver.label,
                     contribution=points(driver.contribution), comparable=driver.comparable,
-                    sufficient=sufficient("model", rows, mix, within),
+                    # 展示用通用阈值（同向过半），不参与 evaluate 的 explicit_stop。
+                    sufficient=sufficient("major_either", rows, mix, within),
                     parent_id=args.sample_id, dimension_id=candidate.column,
                     axis_label=f"{candidate.table}.{candidate.column}",
                     sample_key=sample["data"]["sample_key"])

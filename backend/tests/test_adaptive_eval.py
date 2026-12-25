@@ -160,3 +160,40 @@ class AdaptiveEvalTests(unittest.TestCase):
                 write(other, invalid)
                 with self.assertRaises(ValueError):
                     compare(base, other)
+
+class ExtraDimensionGradingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_report_with_after_the_fact_dimension_passes_grader(self):
+        # B3：带 test_dimension 证据的报告不应被判「引用关系不符」。
+        import json
+        from adaptive_cases import CASES, ddl
+        from adaptive_grading import grade
+        from check_unseen_db import build
+        from app.olist.adaptive import adaptive_prompt, adaptive_registry
+        from app.runtime.agent import Agent
+        from tests.test_olist import APPROVED
+        from tests.test_semantic import request
+
+        case = CASES[0]
+        with TemporaryDirectory() as folder:
+            catalog = build(Path(folder), case.db, ddl(case.db))
+            task = dict(metric="超时包裹占比", direction="up", periods=["2025-03", "2025-04"],
+                        axes=["仓库"], axis_columns=["depot"],
+                        hit_definition="每件停留严格超过48小时", probe_request="剔除重点组复查")
+            sql = ("SELECT substr(deposited_month,1,7) AS period, parcel_id AS entity, "
+                   "hours>48 AS hit, depot AS a FROM parcel JOIN dwell USING(parcel_id)")
+            question = ("比较2025年4月和3月按入柜月统计的超时包裹占比，每件停留严格超过48小时才命中。"
+                        "占比上升了吗？按仓库调查。剔除重点组复查。")
+            model = AsyncMock()
+            model.chat.side_effect = [
+                {"content": json.dumps({"decision": "approve", "task": task}, ensure_ascii=False)},
+                request("compare_rate", sql=sql),
+                request("test_factor", sample_id=1, axis="a", hypothesis="mix"),
+                request("test_dimension", sample_id=1, column="site"),
+                request("probe_driver", test_id=2),
+                {"content": "完成"}, APPROVED,
+            ]
+            agent = Agent(model, adaptive_registry(catalog), adaptive_prompt(catalog))
+            result = await agent.run(question)
+            self.assertEqual(result.status, "completed", result.answer)
+            self.assertEqual(grade(case, result), "")
+

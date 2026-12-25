@@ -30,11 +30,15 @@ class Candidate:
     # 事后按该维度分组所需的连接路径：每步 (子表, 子表连接列, 父表连接列)。
     hops: tuple = ()
     groupable: bool = False
+    # 路径会放大样本（一对多）时不能直接分组，但可先按实体聚合取代表值再 join。
+    aggregate: bool = False
 
     def describe(self) -> dict:
         result = {"column": self.column, "table": self.table, "distinct": self.distinct, "join": self.join}
         if self.groupable:
             result["groupable"] = True
+        elif self.aggregate:
+            result["aggregate"] = True
         return result
 
     def joins_sql(self, base_table: str, base_alias: str | None = None) -> str:
@@ -49,6 +53,14 @@ class Candidate:
     def value_sql(self) -> str:
         """分组表达式（表名直接限定，无需别名）。"""
         return f"{quoted(self.table)}.{quoted(self.column)}"
+
+    def aggregate_sql(self, base_table: str, entity: str, base_alias: str | None = None) -> str:
+        """fan-out 路径的聚合子查询：每个实体一行，取该实体的代表值（MAX），不放大样本。"""
+        from_base = f"{quoted(base_table)} {base_alias}" if base_alias else quoted(base_table)
+        joins = self.joins_sql(base_table, base_alias)
+        qual = f"{base_alias}." if base_alias else f"{quoted(base_table)}."
+        return (f"(SELECT {qual}{quoted(entity)} AS entity, MAX({self.value_sql()}) AS label "
+                f"FROM {from_base} {joins} GROUP BY {qual}{quoted(entity)})")
 
 
 def unquote(name: str) -> str:
@@ -151,7 +163,8 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                 distinct = counts[(table, column)][0]
                 if not 2 <= distinct <= MAX_DISTINCT:
                     continue
-                found.append(Candidate(table, column, distinct, route, hops=hops, groupable=bool(safe)))
+                found.append(Candidate(table, column, distinct, route, hops=hops,
+                                       groupable=bool(safe), aggregate=not safe))
     found.sort(key=lambda item: (item.table != base_table, item.table, item.column))
     return tuple(found)
 

@@ -55,6 +55,24 @@ def factor_patterns(case, sample, index, item, rows):
     ]
 
 
+def dimension_patterns(sample, index, item, rows):
+    """test_dimension（Level 3 事后追加维度）的逐行断言：与 adaptive.py 的文案同模板。"""
+    column = normalize(item["arguments"]["column"])
+    groups = {label: counts for label, *counts in item["data"]["rows"]}
+    if len(groups) != len(item["data"]["rows"]):
+        raise ValueError("分组数据不符")
+    old, new = rows
+    intermediate = sum(Fraction(k, new[1])*Fraction(a, n) for n, a, k, _ in groups.values())
+    mix, within = intermediate - rate(old), rate(new) - intermediate
+    contributions = {label: Fraction(b, new[1])-Fraction(a, old[1]) for label, (_, a, _, b) in groups.items()}
+    sign = 1 if sample["direction"] == "up" else -1
+    driver = max(contributions, key=lambda label: sign * contributions[label])
+    return [
+        rf"按事后追加维度{re.escape(column)}检验,样本构成贡献{points(mix)},组内变化贡献{points(within)}。\[{index}\]",
+        rf"同向贡献最大的组为{re.escape(normalize(driver))},贡献{points(contributions[driver])}。",
+    ]
+
+
 def stat_patterns(rows, index):
     for month, n, hits, omitted in rows:
         yield (rf"期次{month}·样本数{n}·命中数{hits}·剔除组{re.escape(omitted)}"
@@ -91,6 +109,8 @@ def check_report(case, result, cited, rows):
         if item["name"] == "test_factor" and item["arguments"]["sample_id"] == start:
             drivers[index], checks = factor_patterns(case, sample, index, item, rows[:2])
             patterns.extend(checks)
+        elif item["name"] == "test_dimension" and item["arguments"].get("sample_id") == start:
+            patterns.extend(dimension_patterns(sample, index, item, rows[:2]))
         elif item["name"] == "probe_driver" and len(rows) == 4:
             driver = drivers[item["arguments"]["test_id"]]
             if rows[2][3] != driver or statistics(item) != rows[2:]:

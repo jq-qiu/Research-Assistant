@@ -151,3 +151,23 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
             replaced = Catalog(first.path, "version-2", first.counts, populations=first.populations)
             self.assertEqual([c.column for c in dimensions.candidates(replaced)], ["extra", "kind"])
 
+    def test_fanout_dimension_gets_aggregate_form(self):
+        # B5：一对多路径的维度（如 payment_type）标记 aggregate，可按实体取代表值后再分组。
+        from app.olist.catalog import load_catalog
+        from app.olist import dimensions
+        from tests.test_olist import SAMPLE, fixture
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            orders = SAMPLE["orders"] + "\nc,c1,delivered,2018-07-05,,"
+            pay = (SAMPLE["order_payments"] + "\nc,1,voucher,1,1.00")
+            catalog = fixture(Path(directory) / "data.db", orders=orders, order_payments=pay)
+            found = {c.column: c for c in dimensions.candidates(catalog)}
+            self.assertIn("payment_type", found)
+            self.assertTrue(found["payment_type"].aggregate)
+            self.assertFalse(found["payment_type"].groupable)
+            sql = found["payment_type"].aggregate_sql("orders", "order_id", "o")
+            self.assertIn("GROUP BY o.\"order_id\"", sql)
+            self.assertIn("MAX(", sql)
+

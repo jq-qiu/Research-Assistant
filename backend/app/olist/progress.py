@@ -186,7 +186,7 @@ def walk(evidence: list[dict], start: int, chain: set[int], path: FactorPath, ro
                     result.error = str(exc)
                     return result
                 continue
-            result.reached = result.reached or bool(fact.get("sufficient")) or sufficient(
+            result.reached = result.reached or sufficient(
                 path.criterion("mix"), rows, mix, within)
             result.extra.append(index)
         elif item["name"] == "probe_driver":
