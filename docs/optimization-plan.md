@@ -417,3 +417,15 @@ cd backend
 - `probe_target` 在 `verify`（用 args）与 `progress`（args 或 task 兜底）两种模式下取值一致
 - `_sample_checks` 的 checks 与 verify 最终 checks 无重复
 - `official_olist` 已覆盖所有业务判断，`agent.py` 中 `catalog.counts` 仅用于统计表数量
+
+---
+
+## 第十六轮迭代
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R31 | `evaluate` 在 `order=first, stop=tested`（先查 a，解释不了再查 b）且 a 未达标时，报 `missing_probe` 并只给 `probe_driver:a`；而 `verify` 正确要求 `missing_alternative`（先查 b）。按 `allowed_actions` 调度会跳过用户要求的第二步 | 把 `needs_second` 分支移到复查判断**之前**（顺序约束优先于复查），与 `verify` 的分支顺序一致 | `test_ordered_second_axis_precedes_probe_when_first_not_reached` |
+
+**回归**：全量 367 项通过；93 项相关测试通过。
+
+**本轮方法**：用真实工具（`compare_rate`/`test_factor`/`probe_driver`）产出的证据，逐组合对比 `verify` 与 `evaluate` 的 `code`/`can_finish`/`reason`，而不是只跑单测。

@@ -113,6 +113,16 @@ class TaskProgressTests(unittest.TestCase):
         progress2 = evaluate(spec_b, [sample(ROWS, probe_required=True), test_factor("a"), test_factor("b")])
         self.assertEqual(progress2.allowed_actions, ["probe_driver:b"])
 
+    def test_ordered_second_axis_precedes_probe_when_first_not_reached(self):
+        # 先查 a，解释不了再查 b：a 未达标时必须先要求 b，而不是直接去复查 a。
+        spec_order = spec(probe_required=True, order="first", stop="tested")
+        sample_item = sample(ROWS, probe_required=True, order="first", stop="tested")
+        first = test_factor("a", sufficient=False)
+        progress = evaluate(spec_order, [sample_item, first])
+        self.assertEqual(progress.reason, "missing_alternative")
+        self.assertEqual(progress.pending, ["test_factor:b"])
+        self.assertEqual(progress.allowed_actions, ["test_factor:b"])
+
     def test_missing_probe_after_group(self):
         progress = evaluate(spec(probe_required=True), [sample(ROWS, probe_required=True), test_factor("a")])
         self.assertEqual(progress.reason, "missing_probe")

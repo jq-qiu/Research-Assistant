@@ -175,6 +175,15 @@ def evaluate(task: TaskSpec, evidence: list[dict]) -> TaskProgress:
         progress.allowed_actions.append("test_factor:a" if axes else "test_factor")
         progress.reason = "missing_test"
         return progress
+    # 顺序约束优先于复查：order=first 且未达标时，用户要求「解释不了再查 b」，
+    # 必须先完成另一个维度，不能直接去复查 a（与 verify 的 missing_alternative 一致）。
+    needs_second = path.needs_second(reached)
+    if needs_second and len(groups) < len(axes):
+        missing = [f"test_factor:{'ab'[pos]}" for pos in range(len(axes)) if "ab"[pos] not in tested_axes]
+        progress.pending.extend(missing)
+        progress.allowed_actions.extend(missing)
+        progress.reason = "missing_alternative"
+        return progress
     if probe_required and not probes:
         progress.pending.append("probe_driver")
         progress.reason = "missing_probe"
@@ -187,14 +196,6 @@ def evaluate(task: TaskSpec, evidence: list[dict]) -> TaskProgress:
             progress.allowed_actions.append(f"probe_driver:{probe_target}")
         else:
             progress.allowed_actions.extend(f"probe_driver:{axis}" for axis in sorted(tested_axes))
-        return progress
-
-    needs_second = path.needs_second(reached)
-    if needs_second and len(groups) < len(axes):
-        missing = [f"test_factor:{'ab'[pos]}" for pos in range(len(axes)) if "ab"[pos] not in tested_axes]
-        progress.pending.extend(missing)
-        progress.allowed_actions.extend(missing)
-        progress.reason = "missing_alternative"
         return progress
     # 仍可做的合法动作：顺序允许的未检验维度。
     if task.order != "free" and len(axes) > 1 and "b" not in tested_axes:
