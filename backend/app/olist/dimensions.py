@@ -1,7 +1,8 @@
 """从数据库实测低基数分组字段，作为可检验维度的候选。
 
 维度可用性不再只写在提示词或业务常量里：程序直接读快照，沿共享键找出
-能与分母主表关联的表，列出基数适中、能作为分组维度的字段交给规划器。
+能与分母主表关联的表，列出基数适中、能作为分组维度的字段交给规划器；
+同时标出哪些维度可以事后直接按它分组（沿关联路径每个分母对象至多一行，不放大样本）。
 """
 
 from collections import deque
@@ -16,58 +17,78 @@ from .catalog import Catalog
 MAX_DISTINCT = 100
 
 
+def quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 @dataclass(frozen=True)
 class Candidate:
     table: str
     column: str
     distinct: int
-    join: str  # 该字段所在表如何关联回分母表
+    join: str  # 该字段所在表如何关联回分母表（展示用）
+    # 事后按该维度分组所需的连接路径：每步 (子表, 子表连接列, 父表连接列)。
+    hops: tuple = ()
+    groupable: bool = False
 
     def describe(self) -> dict:
-        return {"column": self.column, "table": self.table, "distinct": self.distinct, "join": self.join}
+        result = {"column": self.column, "table": self.table, "distinct": self.distinct, "join": self.join}
+        if self.groupable:
+            result["groupable"] = True
+        return result
+
+    def joins_sql(self, base_table: str) -> str:
+        """生成 INNER JOIN 片段，接在分母主表（表名 base_table）之后。"""
+        clauses = []
+        for child, child_key, parent, parent_key in self.hops:
+            clauses.append(f"JOIN {quoted(child)} ON {quoted(child)}.{quoted(child_key)}="
+                           f"{quoted(parent)}.{quoted(parent_key)}")
+        return " ".join(clauses)
+
+    def value_sql(self) -> str:
+        """分组表达式（表名直接限定，无需别名）。"""
+        return f"{quoted(self.table)}.{quoted(self.column)}"
 
 
-def _unquote(name: str) -> str:
+def unquote(name: str) -> str:
     name = name.strip()
     if len(name) >= 2 and name[0] == name[-1] and name[0] in "\"`[]":
         return name[1:-1]
     return name
 
 
-def _quoted(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
 def _base(population) -> tuple[str, str, str]:
     """从分母定义里取出主表名、主键列和月份列。"""
     source = population.source.split()[0]
-    table = _unquote(source.split(".")[-1])
-    entity = _unquote(population.entity.split(".")[-1])
-    month = _unquote(population.month.split(".")[-1])
+    table = unquote(source.split(".")[-1])
+    entity = unquote(population.entity.split(".")[-1])
+    month = unquote(population.month.split(".")[-1])
     return table, entity, month
 
 
-def _graph(db, tables: list[str], columns: dict[str, list[str]]) -> dict[str, list[tuple[str, str, str]]]:
-    """共享键边：两表同名，且至少一侧该列唯一（多为对方主键），才视为可安全关联。"""
+def _graph(db, tables: list[str], columns: dict[str, list[str]]):
+    """共享键边：两表存在同名唯一键列。附带方向性的「是否放大」标记。
+
+    从 left 连到 right 不放大，当且仅当 right 在该共享键上唯一（每行至多匹配一条）。
+    """
     counts: dict[tuple[str, str], tuple[int, int]] = {}
     for table in tables:
-        total = db.execute(f"SELECT COUNT(*) FROM {_quoted(table)}").fetchone()[0]
+        total = db.execute(f"SELECT COUNT(*) FROM {quoted(table)}").fetchone()[0]
         for column in columns[table]:
             distinct = db.execute(
-                f"SELECT COUNT(DISTINCT {_quoted(column)}) FROM {_quoted(table)}").fetchone()[0]
+                f"SELECT COUNT(DISTINCT {quoted(column)}) FROM {quoted(table)}").fetchone()[0]
             counts[(table, column)] = (distinct, total)
-    edges: dict[str, list[tuple[str, str, str]]] = {table: [] for table in tables}
+    edges: dict[str, list[tuple[str, str, bool]]] = {table: [] for table in tables}
     for i, left in enumerate(tables):
         for right in tables[i + 1:]:
             shared = [c for c in columns[left] if c in columns[right]]
-            unique = [c for c in shared
-                      if counts[(left, c)][0] == counts[(left, c)][1]
-                      or counts[(right, c)][0] == counts[(right, c)][1]]
-            if not unique:
+            if not shared:
                 continue
-            key = "、" .join(unique)
-            edges[left].append((right, key, unique[0]))
-            edges[right].append((left, key, unique[0]))
+            key = shared[0]
+            left_unique = counts[(left, key)][0] == counts[(left, key)][1]
+            right_unique = counts[(right, key)][0] == counts[(right, key)][1]
+            edges[left].append((right, key, right_unique, left, left_unique))
+            edges[right].append((left, key, left_unique, right, right_unique))
     return edges
 
 
@@ -80,27 +101,29 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
         columns: dict[str, list[str]] = {}
         keys: dict[str, set[str]] = {}
         for table in tables:
-            info = db.execute(f"PRAGMA table_info({_quoted(table)})").fetchall()
+            info = db.execute(f"PRAGMA table_info({quoted(table)})").fetchall()
             columns[table] = [row[1] for row in info]
             keys[table] = {row[1] for row in info if row[5]}
         pk_any = {column for table in tables for column in keys[table]}
         edges = _graph(db, tables, columns)
-        # 沿共享键从分母表向外找，最多两跳，记录路径与深度。
-        reached: dict[str, tuple[int, str]] = {base_table: (0, "")}
+        # 沿共享键从分母表向外找，最多两跳；记录是否全程无放大与连接路径。
+        reached: dict[str, tuple[int, bool, str, tuple]] = {base_table: (0, True, "", ())}
         queue = deque([base_table])
         while queue:
             table = queue.popleft()
-            depth, path = reached[table]
+            depth, safe, route, hops = reached[table]
             if depth == 2:
                 continue
-            for neighbor, key, _ in edges[table]:
+            for neighbor, key, no_fanout, _, _ in edges[table]:
                 if neighbor in reached:
                     continue
-                reached[neighbor] = (depth + 1, f"{path}→{neighbor}" if path else neighbor)
+                step = (neighbor, key, table, key)
+                reached[neighbor] = (depth + 1, safe and no_fanout,
+                                     f"{route}→{neighbor}" if route else neighbor, hops + (step,))
                 queue.append(neighbor)
         found: list[Candidate] = []
-        for table, (depth, route) in reached.items():
-            total = db.execute(f"SELECT COUNT(*) FROM {_quoted(table)}").fetchone()[0]
+        for table, (depth, safe, route, hops) in reached.items():
+            total = db.execute(f"SELECT COUNT(*) FROM {quoted(table)}").fetchone()[0]
             for column in columns[table]:
                 if column == entity or column == month:
                     continue
@@ -110,10 +133,10 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                 if column in keys[table] or column in pk_any or column.lower().endswith("_id"):
                     continue
                 distinct = db.execute(
-                    f"SELECT COUNT(DISTINCT {_quoted(column)}) FROM {_quoted(table)}").fetchone()[0]
+                    f"SELECT COUNT(DISTINCT {quoted(column)}) FROM {quoted(table)}").fetchone()[0]
                 if not 2 <= distinct <= MAX_DISTINCT:
                     continue
-                found.append(Candidate(table, column, distinct, route))
+                found.append(Candidate(table, column, distinct, route, hops=hops, groupable=bool(safe)))
     found.sort(key=lambda item: (item.table != base_table, item.table, item.column))
     return tuple(found)
 

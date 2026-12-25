@@ -51,6 +51,11 @@ class Probe(Arguments):
     test_id: int = Field(ge=1, description="已核对的分组检验证据编号")
 
 
+class Dimension(Arguments):
+    sample_id: int = Field(ge=1, description="最新 compare_rate 证据编号")
+    column: str = Field(min_length=1, max_length=64, description="候选维度清单中的字段名")
+
+
 _REMOVE = r"(?:剔除|去掉|移除|排除|去除|拿掉|扣除|除去|不考虑|不计入|不含|不算)"
 _DRIVER = r"(?:重点|主要|最大|最高|首要|头号|贡献(?:度)?第一|该组|这(?:一|个)?组|那(?:一|个)?组)"
 _DENY = r"(?:不(?:用|必|需(?:要)?|要|再|做|允许|应|可以)?|无需|无须|别|禁止|请勿|避免)(?:再|另外|单独|额外|进行|做)?"
@@ -331,6 +336,60 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
                        "parent_id": args.test_id, "dimension_id": axis,
                        "sample_key": sample["data"]["sample_key"]})
 
+    async def dimension(args: Dimension, ctx: EvidenceContext):
+        # Level 3：证据不足时事后追加一个新的候选维度（不预先写进样本 SQL）。
+        from . import dimensions as dims
+
+        sample = current(ctx.evidence, args.sample_id, "compare_rate")
+        spec = sample_type.model_validate(sample["arguments"])
+        if sample["data"].get("window_check", {}).get("blocked"):
+            raise ToolError("比较窗口影响结论，暂停整月归因。请先核实数据截止时间。")
+        if not matches(sample["arguments"], totals(sample["data"])):
+            raise ToolError("变化前提不成立，停止调查。")
+        from .rate_task import FactorPath
+        path = FactorPath(**sample["data"]["factor_path"])
+        tested_axes = {e["arguments"]["axis"] for e in ctx.evidence
+                       if e["name"] == "test_factor"
+                       and e["arguments"].get("sample_id") == args.sample_id}
+        if (path.order != "free" or path.stop != "model"
+                or not tested_axes or not set("ab"[:len(spec.axes)]) <= tested_axes):
+            raise ToolError("追加维度只用于未限定顺序和停止条件、且已查完已声明维度的调查。")
+        candidate = next((c for c in dims.candidates(catalog)
+                          if c.column.lower() == args.column.lower() and c.groupable), None)
+        if candidate is None:
+            raise ToolError("该字段不在可分组候选维度中，请从候选维度清单选择 groupable 的字段。")
+        tested = {e["arguments"].get("column", "").lower() for e in ctx.evidence
+                  if e["name"] == "test_dimension"
+                  and e["arguments"].get("sample_id") == args.sample_id}
+        if candidate.column.lower() in tested:
+            raise ToolError("该维度已检验，直接使用已有结果。")
+        population = catalog.populations.get(spec.population) or next(iter(catalog.populations.values()))
+        base_table, entity, _ = dims._base(population)
+        joins = candidate.joins_sql(base_table)
+        base_ref = f"{dims.quoted(base_table)}"
+        dim_sql = (f"SELECT {base_ref}.{dims.quoted(entity)} AS entity, "
+                   f"{candidate.value_sql()} AS label FROM {base_ref} {joins}".strip())
+        start, end = spec.periods
+        fact = await run(f"""WITH samples AS ({sample_sql(spec, catalog, ctx.question)}),
+            dim AS ({dim_sql})
+            SELECT CAST(dim.label AS TEXT) AS 分组,
+                   SUM(period='{start}') AS 基期样本, SUM((period='{start}')*hit) AS 基期命中,
+                   SUM(period='{end}') AS 本期样本, SUM((period='{end}')*hit) AS 本期命中
+            FROM samples LEFT JOIN dim ON dim.entity=samples.entity GROUP BY 1 ORDER BY 1""")
+        if any(not r[0] for r in fact["rows"]):
+            raise ToolError("分组存在空值，请明确缺失组的处理方法。")
+        rows = totals(sample["data"])
+        mix, within, driver = consistent(rows, fact["rows"])
+        hypothesis = "mix"
+        fact.update(mix=points(mix), within=points(within), leading=driver.label,
+                    contribution=points(driver.contribution), comparable=driver.comparable,
+                    sufficient=sufficient("model", rows, mix, within),
+                    parent_id=args.sample_id, dimension_id=candidate.column,
+                    axis_label=f"{candidate.table}.{candidate.column}",
+                    sample_key=sample["data"]["sample_key"])
+        progress = f"按 {candidate.column} 检验，构成贡献 {points(mix)}，组内变化贡献 {points(within)}。"
+        return Output(progress, fact)
+
     return (
         Tool("compare_rate", "用单条样本查询核实两期比率。有效样本必须唯一，hit 为整数 0 或 1。", sample_type,
              compare, uses_evidence=True, retry_on_timeout=False, model_input=SampleQuery if planned else None),
@@ -338,4 +397,6 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
              test, uses_evidence=True, retry_on_timeout=False),
         Tool("probe_driver", "从分组检验找出同向净贡献最大的组，剔除后重查两期，比对剩余分子分母。", Probe,
              probe, uses_evidence=True, retry_on_timeout=False),
+        Tool("test_dimension", "证据不足以解释时，从候选维度清单追加检验一个未在样本中预留的维度。",
+             Dimension, dimension, uses_evidence=True, retry_on_timeout=False),
     )

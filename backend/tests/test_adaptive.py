@@ -26,6 +26,7 @@ SPEC = dict(metric="取消率", direction="up", periods=["2018-01", "2018-02"], 
 GROUP = request("test_factor", sample_id=1, axis="a", hypothesis="mix")
 PROBE = request("probe_driver", test_id=2)
 DONE = {"content": "完成"}
+STATES = ("O'B", "RJ", "SP")
 
 
 class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
@@ -535,3 +536,68 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
                               (dict(sql=sql + " LIMIT 5"), "移除 LIMIT")]:
             with self.assertRaisesRegex(ToolError, hint):
                 sample_sql(Sample(**(SPEC | invalid)), self.catalog)
+
+    async def test_extra_dimension_after_declared_axes_are_exhausted(self):
+        # Level 3：样本里只预留了一个维度，模型事后从实测候选中追加第二个维度。
+        from tests.test_olist import fixture as make
+        from app.olist import dimensions
+
+        with TemporaryDirectory() as directory:
+            orders = [SAMPLE["orders"].splitlines()[0]]
+            rows = []
+            for i in range(1, 13):
+                period = "2018-01" if i <= 6 else "2018-02"
+                status = "canceled" if i in (1, 2, 7, 8, 9) else "delivered"
+                rows.append(f"e{i},u{i % 3},{status},{period}-08,,")
+            orders = [orders[0], *rows]
+            states = "\n".join(f"u{i},{i},{STATES[i]}" for i in range(3))
+            catalog = make(Path(directory) / "data.db", orders="\n".join(orders),
+                           customers="customer_id,customer_unique_id,customer_state\n" + states)
+            columns = {c.column for c in dimensions.candidates(catalog)}
+            self.assertIn("order_status", columns)
+            self.assertTrue(next(c for c in dimensions.candidates(catalog)
+                                 if c.column == "order_status").groupable)
+            task = dict(metric="取消率", direction="up", periods=["2018-01", "2018-02"],
+                        axes=["买家州"], axis_columns=["customer_state"], hit_definition="取消率")
+            sql = ("SELECT substr(o.order_purchase_timestamp,1,7) AS period, o.order_id AS entity, "
+                   "o.order_status='canceled' AS hit, c.customer_state AS a "
+                   "FROM orders o JOIN customers c USING(customer_id)")
+            replies = [
+                {"content": json.dumps({"decision": "approve", "task": task}, ensure_ascii=False)},
+                request("compare_rate", sql=sql),
+                request("test_factor", sample_id=1, axis="a", hypothesis="mix"),
+                request("test_dimension", sample_id=1, column="order_status"),
+                {"content": "完成"},
+                APPROVED,
+            ]
+            model = AsyncMock()
+            model.chat.side_effect = replies
+            agent = Agent(model, adaptive_registry(catalog), adaptive_prompt(catalog))
+            result = await agent.run("2018年2月比1月取消率上升了吗？按买家州分组")
+            self.assertEqual((result.status, result.calls), ("completed", 3), result.answer)
+            self.assertEqual([e["name"] for e in result.evidence],
+                             ["compare_rate", "test_factor", "test_dimension"])
+            self.assertIn("按事后追加维度 order_status 检验", result.answer)
+
+    async def test_extra_dimension_rejected_when_user_sets_stop_rule(self):
+        # 用户限定了停止条件（major_mix）时不允许事后追加维度，且验证器的拒绝理由一致。
+        from app.olist.progress import TaskSpec, walk
+
+        task = TaskSpec(metric="取消率", population="all", direction="up", baseline="2018-01",
+                        target="2018-02", axes=("买家州",), probe_required=False, probe_target=None,
+                        stop_when="major_mix", order="free", stop="major_mix")
+        rows = [("2018-01", 10, 2, "无"), ("2018-02", 10, 4, "无")]
+        evidence = [
+            {"name": "compare_rate", "arguments": {"axes": ["买家州"]},
+             "data": {"confirmed": True, "probe_required": False, "factor_path": {"order": "free", "stop": "major_mix"},
+                      "rows": rows, "sample_key": "k"}},
+            {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a", "hypothesis": "mix"},
+             "data": {"rows": [["A", 10, 2, 10, 4]]}},
+            {"name": "test_dimension", "arguments": {"sample_id": 1, "column": "order_status"},
+             "data": {"rows": [["delivered", 10, 2, 10, 4]], "sufficient": False}},
+        ]
+        strict = walk(evidence, 1, {1}, task.path(), rows, confirmed=True, path_axes=("买家州",))
+        self.assertIn("追加维度只用于", strict.error)
+        lenient = walk(evidence, 1, {1}, task.path(), rows, confirmed=True, path_axes=("买家州",),
+                       strict=False, verify_numbers=False)
+        self.assertEqual(lenient.extra, [])

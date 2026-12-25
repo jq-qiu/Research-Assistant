@@ -477,3 +477,17 @@ cd backend
 
 **边界**：`measurements` 未登记 `audit` 的指标（新业务默认）仍只能记 `consistency`；`四档`里「命中条件」是否独立取决于数据提供者是否给出原始明细来源。
 
+---
+
+## 第二十轮迭代（P6 · 自主调查 Level 3：事后追加维度）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R39 | P6「候选维度查询前定死」：`RateTask.axes` 上限 2，样本 SQL 里只能预留 a/b；两个维度都不足以解释变化时没有下一步 | 新增工具 `test_dimension(sample_id, column)`：模型在证据不足时从候选维度清单挑选 `groupable` 字段，程序按 `dimensions.py` 的共享键路径自动生成分组查询，结果进 `evidence` 并参与 `verify` 渲染 | `test_extra_dimension_after_declared_axes_are_exhausted`（端到端：compare → test_factor → test_dimension → completed） |
+| R40 | `test_dimension` 可能被用来绕过用户的顺序/停止约束 | `walk`（verify 与 evaluate 共用）与 handler 同时要求：`factor_path.order == "free"`、`stop == "model"`、已声明的 a/b 维度都已检验过 | `test_extra_dimension_rejected_when_user_sets_stop_rule` |
+| R41 | 候选维度只标了「低基数」，没标能否安全分组（沿共享键是否放大样本） | `dimensions.Candidate` 增加 `groupable`（沿关联路径每个分母对象至多一行）与 `hops` 连接路径，`test_dimension` 只接受 `groupable` 字段 | `test_dimensions_are_read_from_the_database` 扩展断言 |
+
+**回归**：全量 379 项通过；`evals/support_probe.py`、`evals/check_general.py`（离线）仍通过。
+
+**仍未做**：`RateTask.axes` 仍是 1–2 个（`test_dimension` 是事后追加，不改样本 SQL 的列数）；报告并未把 `test_dimension` 结果并入评分器断言（`evals/adaptive_grading.py` 只认 a/b 轴），所以 Level 3 目前只在离线链路生效、未计入既有评测分数。
+

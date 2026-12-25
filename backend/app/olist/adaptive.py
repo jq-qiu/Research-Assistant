@@ -50,6 +50,9 @@ axes 写 a、b 的中文含义。不得将身份标识或原文作为分组。�
 probe_target 有值时（a 或 b），只能对同一维度的 test_factor 证据调用 probe_driver；用户未指定维度时才可任选已检验的分组。
 工具调用的依赖必须来自已成功返回的上一批，不能猜编号。若修改样本查询，先前所有检验均作废。
 工具指出 SQL、别名或分母遗漏时，按提示自行修正重试。只有业务定义或数据确实缺失时才询问用户。
+4b. 候选维度都在样本 SQL 里检验完后仍然解释不了变化时，可从候选维度清单选择 groupable 的字段，
+调用 test_dimension 追加检验一个新维度；已检验过的维度不要重复。用户要求达到停止条件即停、
+或已达到停止条件时不得追加。
 5. 证据够用后只回复“完成”。程序输出统计数字、结论和引用。不要编造原因、数据或样本。
 """
 
@@ -182,7 +185,7 @@ def verify(scope, evidence, gaps):
                           checks=tuple(checks))
     from .progress import TaskSpec, evaluate, walk
     state = walk(evidence, start, chain_samples, path, rows, confirmed=confirmed,
-                 probe_target=args.get("probe_target"))
+                 probe_target=args.get("probe_target"), path_axes=tuple(args.get("axes") or ()))
     if state.error:
         # 这类错误来自模型的取证（分组重复、复查对象不符、顺序违规），应作为反馈让模型改正，
         # 而不是当作澄清问题展示给用户。
@@ -208,6 +211,11 @@ def verify(scope, evidence, gaps):
                 old, new = map(rate, fact["rows"])
                 trend = "持平" if old == new else "仍成立" if (new-old) * delta > 0 else "反转"
                 lines.extend([f"剔除 {driver.label} 后趋势{trend}。[{i}]", *stats(fact["rows"], i)])
+            elif item["name"] == "test_dimension" and i in state.extra:
+                mix, within, driver = consistent(rows, fact["rows"])
+                lines.extend(["", f"按事后追加维度 {params['column']} 检验，"
+                                  f"样本构成贡献 {points(mix)}，组内变化贡献 {points(within)}。[{i}]",
+                              f"同向贡献最大的组为 {driver.label}，贡献 {points(driver.contribution)}。"])
     except ToolError as exc:
         return Review("inconsistent_experiment", feedback=str(exc))
     progress = evaluate(TaskSpec.from_scope(scope, evidence), evidence)

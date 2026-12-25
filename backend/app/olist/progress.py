@@ -112,13 +112,14 @@ class Walk:
 
     groups: dict = field(default_factory=dict)   # 证据编号 -> (axis, driver)
     probes: set = field(default_factory=set)     # 父 test 证据编号
+    extra: list = field(default_factory=list)    # test_dimension 证据编号（事后追加维度）
     reached: bool = False
     error: str = ""                              # 取证违规，应反馈给模型改正
 
 
 def walk(evidence: list[dict], start: int, chain: set[int], path: FactorPath, rows: list,
          *, confirmed: bool, probe_target: str | None = None, strict: bool = True,
-         verify_numbers: bool = True) -> Walk:
+         verify_numbers: bool = True, path_axes: tuple = ()) -> Walk:
     """按证据顺序重放 test_factor / probe_driver。
 
     strict=True（verify）遇到第一条违规就停并记录 error；
@@ -160,6 +161,34 @@ def walk(evidence: list[dict], start: int, chain: set[int], path: FactorPath, ro
             result.reached = result.reached or sufficient(
                 path.criterion(params["hypothesis"]), rows, mix, within)
             result.groups[index] = (axis, driver)
+        elif item["name"] == "test_dimension":
+            column = str(params.get("column", "")).lower()
+            tested = {g[0] for g in result.groups.values()}
+            # 已声明维度按位置映射到 a/b；未提供时只要求至少检验过一组。
+            declared = set("ab"[:len(path_axes)]) if path_axes else tested
+            if not column or params.get("sample_id") not in chain or any(
+                    e["arguments"].get("column", "").lower() == column for e in evidence[start:index - 1]
+                    if e["name"] == "test_dimension"):
+                if strict:
+                    result.error = "追加维度重复或与汇总不是同一批样本。"
+                    return result
+                continue
+            # 事后追加维度只属于开放式调查：用户指定的顺序/停止条件优先，且两个声明维度先查完。
+            if path.order != "free" or path.stop != "model" or not tested or not declared <= tested:
+                if strict:
+                    result.error = "追加维度只用于未限定顺序和停止条件、且已查完声明维度的调查。"
+                    return result
+                continue
+            try:
+                mix, within, driver = consistent(rows, fact["rows"])
+            except ToolError as exc:
+                if strict:
+                    result.error = str(exc)
+                    return result
+                continue
+            result.reached = result.reached or bool(fact.get("sufficient")) or sufficient(
+                path.criterion("mix"), rows, mix, within)
+            result.extra.append(index)
         elif item["name"] == "probe_driver":
             parent = params["test_id"]
             if parent not in result.groups or parent in result.probes:
@@ -222,7 +251,8 @@ def evaluate(task: TaskSpec, evidence: list[dict]) -> TaskProgress:
     # 与 verify 共用同一份证据遍历（progress.walk）：同一口径链上的编号都算同一批样本。
     chain = chain_from_evidence or {start}
     state = walk(evidence, start, chain, path, rows, confirmed=True,
-                 probe_target=probe_target, strict=False, verify_numbers=False)
+                 probe_target=probe_target, strict=False, verify_numbers=False,
+                 path_axes=task.axes or (sample["arguments"].get("axes") or ()))
     groups = {i: axis for i, (axis, _) in state.groups.items()}
     probes = state.probes
     reached = state.reached
@@ -234,6 +264,9 @@ def evaluate(task: TaskSpec, evidence: list[dict]) -> TaskProgress:
         progress.completed.append(f"probe_driver:{groups[parent]}")
         if probe_target and groups[parent] != probe_target:
             progress.reason = "wrong_probe_target"
+    for index in state.extra:
+        column = evidence[index - 1]["arguments"].get("column", "")
+        progress.completed.append(f"test_dimension:{column}")
 
     tested_axes = set(groups.values())
     axes = task.axes or ("a",)
