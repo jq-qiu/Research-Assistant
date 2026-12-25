@@ -29,7 +29,8 @@ from .rates import components, matches, points, rate
 
 
 class SampleQuery(Arguments):
-    sql: str = Field(min_length=1, max_length=2600, description="每个样本一行，依次输出 period, entity, hit, a 及可选 b")
+    sql: str = Field(default="", max_length=2600,
+                     description="每个样本一行，依次输出 period, entity, hit, a 及可选 b；留空按登记口径编译")
 
 
 class Sample(RateTask):
@@ -118,12 +119,18 @@ def compile_sample(spec: Sample, catalog: Catalog, question: str, rule, *, popul
     selects = [f"{population.month} AS period", f"{population.entity} AS entity"]
     joins = []
     if isinstance(rule, (MeasurementRule, CountRule)):
-        piece = f'{rule.table}."{rule.field}"'
-        if rule.table != base_table:
-            joins.append(f'JOIN "{rule.table}" ON "{rule.table}"."{rule.entity}"='
+        if isinstance(rule, CountRule):
+            # CountRule 的计数来自按订单预聚合的 order_totals（field 为 items/payments）。
+            rule_table, rule_entity = "order_totals", "order_id"
+        else:
+            rule_table, rule_entity = rule.table, rule.entity
+        piece = f'{rule_table}."{rule.field}"'
+        if rule_table != base_table:
+            joins.append(f'JOIN "{rule_table}" ON "{rule_table}"."{rule_entity}"='
                          f'{qual}{dims.quoted(dims.unquote(population.entity.split(".")[-1]))}')
-        value = f"COALESCE({piece},0)" if isinstance(rule, CountRule) else piece
-        selects.append(f"({value} {rule.op} {number(rule.value)}) AS hit")
+        # 任一分母表缺失该实体的明细行等价于 0（与 audit_sql 的 missing_zero=True 一致），
+        # 否则 NULL 比较会产生 NULL hit，被 validate_sample 判为无效。
+        selects.append(f"(COALESCE({piece},0) {rule.op} {number(rule.value)}) AS hit")
     else:
         raise ToolError("该指标未登记数值门槛或计数口径，不能自动编译样本查询，请补充登记或手写 SQL。")
     candidates = {c.column.lower(): c for c in dims.candidates(catalog) if c.groupable}

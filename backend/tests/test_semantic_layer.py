@@ -128,3 +128,26 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([c.column for c in dimensions.candidates(clinic)], ["clinic"])
             self.assertEqual([c.column for c in dimensions.candidates(repair)], ["crew"])
 
+    def test_dimension_cache_invalidates_when_snapshot_version_changes(self):
+        # A3：prepare() 原子替换同一路径后，缓存键必须带 version，否则返回旧 schema 的维度。
+        import shutil
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
+        from app.olist import dimensions
+        from app.olist.catalog import Catalog
+        from check_unseen_db import build
+
+        ddl1 = """CREATE TABLE t(id INTEGER PRIMARY KEY, month TEXT, kind TEXT, v INTEGER);
+        INSERT INTO t VALUES (1,'2025-01','A',1),(2,'2025-01','B',2);"""
+        ddl2 = """CREATE TABLE t(id INTEGER PRIMARY KEY, month TEXT, kind TEXT, v INTEGER, extra TEXT);
+        INSERT INTO t VALUES (1,'2025-01','A',1,'x'),(2,'2025-01','B',2,'y');"""
+        with TemporaryDirectory() as directory:
+            first = build(Path(directory), "v1", ddl1)
+            self.assertEqual([c.column for c in dimensions.candidates(first)], ["kind"])
+            second = build(Path(directory), "v2", ddl2)
+            shutil.copy(second.path, first.path)
+            replaced = Catalog(first.path, "version-2", first.counts, populations=first.populations)
+            self.assertEqual([c.column for c in dimensions.candidates(replaced)], ["extra", "kind"])
+

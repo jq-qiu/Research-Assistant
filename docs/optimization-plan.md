@@ -540,3 +540,17 @@ cd backend
 - **P9 / P15 / P16 / P18**：按清单「写进边界」的处置，核对 `docs/limitations.md` 的边界清单与工程层局限表，四条均有明确声明（SQLite 单进程、无 TTL、沙箱并发串行化、只报 token 不计费）。
 - **`check_branching` 与 `turn_limit`**：本轮真机复跑 4 / 4 通过，未再出现该波动；文档已说明它属于模型在审核被拒后的重试策略波动、非代码路径缺陷。
 
+---
+
+## 第二十五轮迭代（A 组：四条已验证的真缺口）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| A1 | 默认入口（`semantic_review=True`）下 `compare_rate.model_input=SampleQuery` 的 `sql` 必填，而规划器产出的 `inputs.compare_rate`（`RateTask`）没有 `sql` 字段 → P7 编译路径在默认入口**根本走不到**，只有 `semantic_review=False` 才可达 | `SampleQuery.sql` 改 `default=""`；`adaptive_prompt` 改为「已有固定参数时通常已预填 sql，可编译时可不填」 | `test_model_may_omit_sql_in_default_registry`（默认注册表端到端，模型不写 sql 直接完成） |
+| A2 | `compile_sample` 对 `MeasurementRule` 不 `COALESCE`，真实 Olist 775 单 `goods_cents IS NULL` → `(NULL > 10000) AS hit` 为 NULL，`validate_sample` 报错；且 `CountRule` 编译访问 `rule.table` 直接 `AttributeError` | 编译统一用 `COALESCE(piece,0)` 再比较（与 `audit_sql(missing_zero=True)` 对齐）；`CountRule` 固定读 `order_totals.items/payments` | `test_compiler_handles_count_rule_and_null_measure_values` |
+| A3 | `dimensions._cached` 键只有 `(path, base_table, entity, month)`：`prepare()` 原子替换同路径后仍命中旧 schema 的维度 | 缓存键加入 `catalog.version` | `test_dimension_cache_invalidates_when_snapshot_version_changes` |
+| A4 | `dimensions._graph` 与 `_scan` 各自对每表每列做一遍 `COUNT(DISTINCT)`，真实 Olist 冷启动 3.16s | 单次统计 `(distinct, total)`，`_graph(tables, columns, counts)` 复用；冷启动 2.29s | 全量 388 项 |
+| A5 | `_graph` 多共享列时盲取 `shared[0]`，可能把非唯一列当键而误判 `no_fanout` | 优先选两侧都唯一的列，否则退回 `shared[0]` 且保留唯一侧判定 | 同上 |
+
+**回归**：全量 388 项通过。
+

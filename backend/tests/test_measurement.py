@@ -270,3 +270,58 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
             # 只看 SP：两期各 1 单，命中数 0。若漏掉州筛选会多出 RJ 的 1 单。
             self.assertEqual([row[1:3] for row in result.data["rows"]], [[1, 0], [1, 0]])
 
+    async def test_compiler_handles_count_rule_and_null_measure_values(self):
+        # A1/A2：CountRule 编译不再 AttributeError；缺失明细的实体用 COALESCE 成 0，
+        # 不产生 NULL hit（真实 Olist 有 775 单 goods_cents 为 NULL）。
+        from fractions import Fraction
+        from decimal import Decimal
+        from app.olist.experiments import compile_sample
+        from app.olist.measurement import MeasurementRule
+        from app.olist.order_hit import CountRule
+
+        folder = self.folder / "compiler-count"
+        folder.mkdir()
+        catalog = replace(build(folder, "support", SCHEMAS["support"]),
+                          measurements=MEASUREMENTS["support"])
+        spec = Sample(metric="多件订单占比", direction="down", periods=["2026-05", "2026-06"],
+                      population="all", axes=["团队"], axis_columns=["team"],
+                      hit_definition="商品件数大于1件", sql="")
+        sql = compile_sample(spec, catalog, "商品件数大于1件", CountRule("items", "件", ">", Decimal(1)))
+        self.assertIn('COALESCE(order_totals."items",0)', sql)
+        rule = MeasurementRule("首次响应时长", "ticket", "id", "response_seconds", "秒", ">",
+                               Fraction(120))
+        sql2 = compile_sample(spec, catalog, "首次响应时长严格超过2分钟", rule)
+        self.assertIn('COALESCE(ticket."response_seconds",0)', sql2)
+
+    async def test_model_may_omit_sql_in_default_registry(self):
+        # A1：默认注册表 semantic_review=True 时，模型端 SampleQuery 允许不写 sql，
+        # 由程序按已登记口径编译（此前 SampleQuery.sql 必填，编译路径在默认入口走不到）。
+        from tests.test_olist import APPROVED, SAMPLE, fixture
+        from app.olist.adaptive import adaptive_prompt, adaptive_registry
+        from app.runtime.agent import Agent
+        from tests.test_semantic import request
+        from unittest.mock import AsyncMock
+        import json
+
+        folder = self.folder / "omit-sql"
+        folder.mkdir()
+        orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"
+        items = (SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10\nd,1,p,s,1.01,0.10\nd,2,p,s,1.01,0.10")
+        catalog = fixture(folder / "data.db", orders=orders, order_items=items)
+        task = dict(metric="多件订单占比", direction="down", periods=["2018-07", "2018-08"],
+                    population="delivered_items", axes=["订单状态"], axis_columns=["order_status"],
+                    hit_definition="商品件数大于1件")
+        question = ("2018年8月比7月，已签收且有商品明细的订单中，多件订单占比下降了吗？"
+                    "商品件数大于1件。按订单状态分组")
+        model = AsyncMock()
+        model.chat.side_effect = [
+            {"content": json.dumps({"decision": "approve", "task": task}, ensure_ascii=False)},
+            request("compare_rate"),           # 模型不写 sql
+            {"content": "完成"}, APPROVED,
+        ]
+        agent = Agent(model, adaptive_registry(catalog), adaptive_prompt(catalog))
+        result = await agent.run(question)
+        self.assertEqual(result.status, "completed", result.answer)
+        self.assertEqual([row[:3] for row in result.evidence[0]["data"]["rows"]],
+                         [["2018-07", 1, 1], ["2018-08", 2, 1]])
+

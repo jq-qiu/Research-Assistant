@@ -67,29 +67,31 @@ def _base(population) -> tuple[str, str, str]:
     return table, entity, month
 
 
-def _graph(db, tables: list[str], columns: dict[str, list[str]]):
-    """共享键边：两表存在同名唯一键列。附带方向性的「是否放大」标记。
+def _graph(tables: list[str], columns: dict[str, list[str]],
+           counts: dict[tuple[str, str], tuple[int, int]]):
+    """共享键边：两表存在同名键列，且至少一侧在该列上唯一时才可安全关联。
 
-    从 left 连到 right 不放大，当且仅当 right 在该共享键上唯一（每行至多匹配一条）。
+    counts[(table, column)] = (distinct, total)，由 _scan 的单次统计扫一遍得到。
+    返回 edges[table] = [(neighbor, key, no_fanout)]：从 table 连到 neighbor 不放大，
+    当且仅当 neighbor 在该共享键上唯一（每行至多匹配一条）。
     """
-    counts: dict[tuple[str, str], tuple[int, int]] = {}
-    for table in tables:
-        total = db.execute(f"SELECT COUNT(*) FROM {quoted(table)}").fetchone()[0]
-        for column in columns[table]:
-            distinct = db.execute(
-                f"SELECT COUNT(DISTINCT {quoted(column)}) FROM {quoted(table)}").fetchone()[0]
-            counts[(table, column)] = (distinct, total)
     edges: dict[str, list[tuple[str, str, bool]]] = {table: [] for table in tables}
     for i, left in enumerate(tables):
         for right in tables[i + 1:]:
-            shared = [c for c in columns[left] if c in columns[right]]
+            shared = [c for c in columns[left]
+                      if c in columns[right]
+                      and (counts[(left, c)][0] == counts[(left, c)][1]
+                           or counts[(right, c)][0] == counts[(right, c)][1])]
             if not shared:
                 continue
-            key = shared[0]
+            # 多个共享列时优先取两侧都唯一的列，避免把非唯一列当键而误判 no_fanout。
+            key = next((c for c in shared
+                        if counts[(left, c)][0] == counts[(left, c)][1] == counts[(right, c)][0]
+                        == counts[(right, c)][1]), shared[0])
             left_unique = counts[(left, key)][0] == counts[(left, key)][1]
             right_unique = counts[(right, key)][0] == counts[(right, key)][1]
-            edges[left].append((right, key, right_unique, left, left_unique))
-            edges[right].append((left, key, left_unique, right, right_unique))
+            edges[left].append((right, key, right_unique))
+            edges[right].append((left, key, left_unique))
     return edges
 
 
@@ -110,7 +112,15 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
             numeric |= {(table, row[1]) for row in info
                         if any(kind in (row[2] or "").upper() for kind in ("INT", "REAL", "NUM", "FLOA", "DOUB"))}
         pk_any = {column for table in tables for column in keys[table]}
-        edges = _graph(db, tables, columns)
+        # 每表每列只统计一次 (distinct, total)，图构建与候选筛选共用，避免两遍 COUNT(DISTINCT)。
+        counts: dict[tuple[str, str], tuple[int, int]] = {}
+        for table in tables:
+            total = db.execute(f"SELECT COUNT(*) FROM {quoted(table)}").fetchone()[0]
+            for column in columns[table]:
+                distinct = db.execute(
+                    f"SELECT COUNT(DISTINCT {quoted(column)}) FROM {quoted(table)}").fetchone()[0]
+                counts[(table, column)] = (distinct, total)
+        edges = _graph(tables, columns, counts)
         # 沿共享键从分母表向外找，最多两跳；记录是否全程无放大与连接路径。
         reached: dict[str, tuple[int, bool, str, tuple]] = {base_table: (0, True, "", ())}
         queue = deque([base_table])
@@ -119,7 +129,7 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
             depth, safe, route, hops = reached[table]
             if depth == 2:
                 continue
-            for neighbor, key, no_fanout, _, _ in edges[table]:
+            for neighbor, key, no_fanout in edges[table]:
                 if neighbor in reached:
                     continue
                 step = (neighbor, key, table, key)
@@ -128,7 +138,6 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                 queue.append(neighbor)
         found: list[Candidate] = []
         for table, (depth, safe, route, hops) in reached.items():
-            total = db.execute(f"SELECT COUNT(*) FROM {quoted(table)}").fetchone()[0]
             for column in columns[table]:
                 if column == entity or column == month:
                     continue
@@ -139,8 +148,7 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                     continue
                 if (table, column) in numeric:
                     continue
-                distinct = db.execute(
-                    f"SELECT COUNT(DISTINCT {quoted(column)}) FROM {quoted(table)}").fetchone()[0]
+                distinct = counts[(table, column)][0]
                 if not 2 <= distinct <= MAX_DISTINCT:
                     continue
                 found.append(Candidate(table, column, distinct, route, hops=hops, groupable=bool(safe)))
@@ -149,7 +157,7 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
 
 
 @lru_cache(maxsize=16)
-def _cached(path: str, base_table: str, entity: str, month: str) -> tuple[Candidate, ...]:
+def _cached(path: str, version: str, base_table: str, entity: str, month: str) -> tuple[Candidate, ...]:
     try:
         return _scan(path, base_table, entity, month)
     except sqlite3.Error:
@@ -157,12 +165,15 @@ def _cached(path: str, base_table: str, entity: str, month: str) -> tuple[Candid
 
 
 def candidates(catalog: Catalog) -> tuple[Candidate, ...]:
-    """返回该快照里可检验的低基数分组字段；没有可用分母时为空。"""
+    """返回该快照里可检验的低基数分组字段；没有可用分母时为空。
+
+    缓存键包含 catalog.version：prepare() 是原子替换同一路径文件，只按路径会命中旧 schema。
+    """
     if not catalog.populations:
         return ()
     population = catalog.populations.get("all") or next(iter(catalog.populations.values()))
     base_table, entity, month = _base(population)
-    return _cached(str(catalog.path), base_table, entity, month)
+    return _cached(str(catalog.path), str(catalog.version), base_table, entity, month)
 
 
 def describe(catalog: Catalog) -> list[dict]:
