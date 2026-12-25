@@ -204,7 +204,7 @@ def scope_only(question: str, previous: dict) -> bool:
 
 
 async def plan(question: str, history: list[dict], previous: dict, ask: AskModel, *,
-               retriever: HybridSearch | None = None) -> dict:
+               retriever: HybridSearch | None = None, catalog=None) -> dict:
     async def retrieve(text: str) -> list[dict]:
         return await retriever.search(text) if retriever else OLIST.search(text)
 
@@ -230,7 +230,11 @@ async def plan(question: str, history: list[dict], previous: dict, ask: AskModel
         return ordinary
     payload = {"question": question, "history": history, "previous": previous, "explicit_months": mentions,
                "knowledge": knowledge}
-    content = await ask([{"role": "system", "content": PLAN},
+    prompt = PLAN
+    if catalog is not None:
+        from .dimensions import describe as describe_dimensions
+        prompt += "\n候选维度（从快照实测） " + json.dumps(describe_dimensions(catalog), ensure_ascii=False)
+    content = await ask([{"role": "system", "content": prompt},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}])
     try:
         goal = Goal.model_validate_json(content)

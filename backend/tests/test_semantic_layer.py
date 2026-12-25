@@ -26,3 +26,88 @@ class SemanticLayerTests(unittest.TestCase):
         for mode, factor in (("unregistered", "volume"), ("late", "fake_mix"), ("decline", "regions_mix")):
             with self.assertRaises(NeedsInput):
                 Goal(mode=mode, direction="up", hypotheses=[factor]).check()
+
+
+class DataDrivenDimensionTests(unittest.TestCase):
+    """P4：候选维度从快照实测，不再只写在提示词或业务常量里。"""
+
+    def test_dimensions_are_read_from_the_database(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.olist.catalog import Catalog
+        from app.olist import dimensions
+        from tests.test_olist import fixture
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "data.db"
+            catalog = fixture(
+                path,
+                orders="order_id,customer_id,order_status,order_purchase_timestamp,"
+                       "order_delivered_customer_date,order_estimated_delivery_date\n"
+                       "o1,c1,delivered,2018-01-08,,\no2,c2,canceled,2018-01-09,,\n"
+                       "o3,c1,delivered,2018-02-08,,\no4,c2,delivered,2018-02-09,,\n",
+                customers="customer_id,customer_unique_id,customer_state\nc1,u1,SP\nc2,u2,RJ")
+            found = {c.column: c for c in dimensions.candidates(catalog)}
+            # 与分母表同表的低基数字段，以及经共享键可达的字段，都应被发现。
+            self.assertIn("order_status", found)
+            self.assertIn("customer_state", found)
+            self.assertGreaterEqual(found["customer_state"].distinct, 2)
+            # 高基数或主键列不能成为分组维度。
+            self.assertNotIn("order_id", found)
+            self.assertNotIn("customer_id", found)
+
+    def test_scan_skips_primary_key_and_high_cardinality(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.olist import dimensions
+        from tests.test_olist import fixture
+
+        rows = "\n".join(f"o{i},c{i},{'delivered' if i % 2 else 'canceled'},2018-01-08,,"
+                         for i in range(1, 151))
+        customers = "\n".join(f"c{i},u{i},S{i:03d}" for i in range(1, 151))
+        with TemporaryDirectory() as directory:
+            catalog = fixture(
+                Path(directory) / "data.db",
+                orders="order_id,customer_id,order_status,order_purchase_timestamp,"
+                       "order_delivered_customer_date,order_estimated_delivery_date\n" + rows,
+                customers="customer_id,customer_unique_id,customer_state\n" + customers)
+            found = {c.column for c in dimensions.candidates(catalog)}
+            # customer_state 有 150 个取值超过上限；customer_id 是对象身份，都不是可分组维度。
+            self.assertNotIn("customer_state", found)
+            self.assertNotIn("customer_id", found)
+            self.assertIn("order_status", found)
+
+
+class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_planner_payload_lists_dimensions_from_snapshot(self):
+        # 规划器直接拿到实测维度清单，不依赖提示词里写死的业务常量。
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import AsyncMock
+        from app.olist.rate_task import rate_planner, Plan, RateTask
+        from tests.test_olist import fixture
+
+        with TemporaryDirectory() as directory:
+            catalog = fixture(
+                Path(directory) / "data.db",
+                orders="order_id,customer_id,order_status,order_purchase_timestamp,"
+                       "order_delivered_customer_date,order_estimated_delivery_date\n"
+                       "o1,c1,delivered,2018-01-08,,\no2,c2,canceled,2018-01-09,,\n"
+                       "o3,c1,delivered,2018-02-08,,\no4,c2,delivered,2018-02-09,,\n",
+                customers="customer_id,customer_unique_id,customer_state\nc1,u1,SP\nc2,u2,RJ")
+            task = RateTask.model_validate(dict(
+                metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+                axes=["买家州"], axis_columns=["customer_state"], hit_definition="取消率"))
+            reply = json.dumps({"decision": "approve", "task": task.model_dump(mode="json")},
+                               ensure_ascii=False)
+            captured = {}
+
+            async def ask(messages):
+                captured.update(json.loads(messages[1]["content"]))
+                return reply
+
+            await rate_planner(catalog)("调查取消率上升，按买家州分组", [], {}, ask)
+            columns = {item["column"] for item in captured["dimensions"]}
+            self.assertIn("customer_state", columns)
+            self.assertIn("order_status", columns)

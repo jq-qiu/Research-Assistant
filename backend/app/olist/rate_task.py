@@ -21,6 +21,12 @@ from .rate_memory import STATE, follow_rate
 _PROBE_VERB = r"(?:剔除|去掉|移除|排除|去除|拿掉|扣除|除去|复查|复核)"
 
 
+def _dimensions(catalog: Catalog) -> list[dict]:
+    """候选维度从快照实测：低基数、能按共享键关联回分母表的字段。"""
+    from .dimensions import describe
+    return describe(catalog)
+
+
 class RateTask(Arguments):
     metric: str = Field(min_length=1, max_length=42)
     direction: Literal["up", "down"]
@@ -59,6 +65,7 @@ direction 按问题要验证的方向选择 up 或 down。periods 依次为基�
 “甲比乙”填写 [乙,甲]，即使甲早于乙。无方向的枚举按时间升序。同比往前12个月，环比往前1个月。population 只能从分母清单选。
 如果提供了 required_periods，必须原序照抄，不得按日期重新排序。
 axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算型分组填主要来源字段。
+dimensions 是从快照实测出的低基数候选字段（含 distinct 与 join 路径），优先从这些字段中选分组；
 按某个月份统计是比较的时间口径，绝不能把期次、月份或日期本身当成分组维度。只保留解释变化的业务字段。
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
 stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 model，贡献最大不等于解释了一半。
@@ -299,7 +306,8 @@ def rate_planner(catalog: Catalog):
                     "measurement_check": measurement.describe() if measurement else None,
                     "inputs": {"compare_rate": {**task.model_dump(), "carry": carry}}}
         payload = {"question": question, "history": history, "schema": catalog.describe(),
-                   "populations": {k: v.definition for k, v in catalog.populations.items()}}
+                   "populations": {k: v.definition for k, v in catalog.populations.items()},
+                   "dimensions": _dimensions(catalog)}
         if periods := specified_periods(question):
             payload["required_periods"] = periods
         if "rate_task" in previous:

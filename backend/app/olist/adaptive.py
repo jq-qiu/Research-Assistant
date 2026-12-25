@@ -61,7 +61,9 @@ def adaptive_prompt(catalog: Catalog) -> str:
 请勿用子查询重命名或再次汇总计数。已签收且有商品明细的订单使用 delivered_items 分母。
 buyer_state 有值时须按 customers.customer_state 限定买家州。carry 记录沿用的比较间隔、分组顺序和复查要求。"""
     populations = {key: p.definition for key, p in catalog.populations.items()}
+    from .dimensions import describe as describe_dimensions
     return (PROMPT + rules + "\n分母清单 " + json.dumps(populations, ensure_ascii=False)
+            + "\n候选维度 " + json.dumps(describe_dimensions(catalog), ensure_ascii=False)
             + "\n快照结构 " + json.dumps(catalog.describe(), ensure_ascii=False))
 
 

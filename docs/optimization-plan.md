@@ -448,3 +448,16 @@ cd backend
 
 **本轮方法**：先做「同一判断是否有多份实现」的检索（`grep` 判定关键词），把 `walk` 与 `probe_intent` 各收成一份；`verify` 与 `evaluate` 现在共享遍历、`compare` 与 `verify` 共享复查意图。
 
+---
+
+## 第十八轮迭代（P4 · 维度从数据里读）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R34 | P4 说「维度可用性判定藏在提示词和正则里」。实际 `dimensions` 候选只在 `semantics.py` 的常量里，新库（客服工单）根本没有可读的候选清单 | 新增 `backend/app/olist/dimensions.py`：从快照实测低基数字段并沿共享键（最多两跳）找出能关联回分母表的列，输出 `{column, table, distinct, join}`；排除主子键、`*_id`、月份列、基数>100 | `test_dimensions_are_read_from_the_database`、`test_scan_skips_primary_key_and_high_cardinality` |
+| R35 | 规划器上下文没有携带实测维度，模型只能从 schema 自己猜 | `rate_planner` 的 payload 增加 `dimensions`；`adaptive_prompt` 与 investigation `PLAN` 追加「候选维度（从快照实测）」；`olist_registry` 把 `catalog` 传给 `investigation.plan` | `test_planner_payload_lists_dimensions_from_snapshot`；`evals/support_probe.py` 仍跑通 |
+
+**回归**：全量 375 项通过。
+
+**边界（仍是文档不是模型的部分）**：`semantics.py` 里 Olist 的五个指标定义与 `FACTORS` 仍是业务常量（已写明是官方 Olist 口径）；本轮只把「候选维度」这一块从常量/提示词搬到了数据。
+
