@@ -247,3 +247,26 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsInput):
             await experiment_tools(db)[0].handler(Sample(**task), EvidenceContext(QUESTION, ()))
 
+    async def test_compiled_sample_keeps_buyer_state_filter(self):
+        # 编译路径必须带上 buyer_state 收窄后的分母条件，否则会统计到其他州。
+        from pathlib import Path as _Path
+        from tests.test_olist import fixture
+        with TemporaryDirectory() as directory:
+            orders = ("order_id,customer_id,order_status,order_purchase_timestamp,"
+                      "order_delivered_customer_date,order_estimated_delivery_date\n"
+                      "o1,c1,delivered,2018-01-08,,\no2,c2,delivered,2018-01-09,,\n"
+                      "o3,c1,delivered,2018-02-08,,\no4,c2,delivered,2018-02-09,,\n")
+            items = ("order_id,order_item_id,product_id,seller_id,price,freight_value\n"
+                     "o1,1,p1,s1,1.00,0.10\no2,1,p1,s1,9.00,0.10\n"
+                     "o3,1,p1,s1,1.00,0.10\no4,1,p1,s1,9.00,0.10\n")
+            catalog = fixture(_Path(directory) / "data.db", orders=orders, order_items=items,
+                              customers="customer_id,customer_unique_id,customer_state\n"
+                                        "c1,u1,SP\nc2,u2,RJ")
+            spec = Sample(metric="高价订单占比", direction="up", periods=["2018-01", "2018-02"],
+                          population="delivered", axes=["买家州"], axis_columns=["customer_state"],
+                          hit_definition="商品额严格超过5雷亚尔", buyer_state="SP", sql="")
+            question = "2018年2月比1月，只看SP州，商品额严格超过5雷亚尔的订单占比上升了吗？按买家州分组"
+            result = await experiment_tools(catalog)[0].handler(spec, EvidenceContext(question, ()))
+            # 只看 SP：两期各 1 单，命中数 0。若漏掉州筛选会多出 RJ 的 1 单。
+            self.assertEqual([row[1:3] for row in result.data["rows"]], [[1, 0], [1, 0]])
+

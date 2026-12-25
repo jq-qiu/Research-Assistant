@@ -102,47 +102,45 @@ def probe_intent(question: str, probe_request: str = "", declared: bool | None =
     return False
 
 
-def compile_sample(spec: Sample, catalog: Catalog, question: str, rule) -> str:
+def compile_sample(spec: Sample, catalog: Catalog, question: str, rule, *, population=None) -> str:
     """模型未写 SQL 时按登记口径生成样本查询：分母表的月份与主键 + 命中字段表达式 + 各维度列。"""
     from .measurement import number
-    population = catalog.populations.get(spec.population)
-    if not population:
-        raise ToolError("未登记该分母，不能自动编译样本查询。")
     from . import dimensions as dims
 
-    base_table, entity, month = dims._base(population)
-    month_expr = population.month
-    entity_expr = population.entity
-    qualified = f'"{base_table}"'
-    selects = [f"{month_expr} AS period", f"{entity_expr} AS entity"]
+    population = population or catalog.populations.get(spec.population)
+    if not population:
+        raise ToolError("未登记该分母，不能自动编译样本查询。")
+    base_table, entity, _ = dims._base(population)
+    # population 的 month / entity / condition 自带表别名（如 o.order_id）；沿用同一别名。
+    alias = population.entity.split(".")[0] if "." in population.entity else None
+    qual = f"{alias}." if alias else f'"{base_table}".'
+    source = f'"{base_table}" {alias}' if alias else f'"{base_table}"'
+    selects = [f"{population.month} AS period", f"{population.entity} AS entity"]
     joins = []
-    if isinstance(rule, MeasurementRule):
+    if isinstance(rule, (MeasurementRule, CountRule)):
         piece = f'{rule.table}."{rule.field}"'
         if rule.table != base_table:
             joins.append(f'JOIN "{rule.table}" ON "{rule.table}"."{rule.entity}"='
-                         f'{qualified}."{dims.unquote(entity_expr.split(".")[-1])}"')
-        selects.append(f"({piece} {rule.op} {number(rule.value)}) AS hit")
-    elif isinstance(rule, CountRule):
-        piece = f'{rule.table}."{rule.field}"'
-        if rule.table != base_table:
-            joins.append(f'JOIN "{rule.table}" ON "{rule.table}"."{rule.entity}"='
-                         f'{qualified}."{dims.unquote(entity_expr.split(".")[-1])}"')
-        selects.append(f"(COALESCE({piece},0) {rule.op} {number(rule.value)}) AS hit")
+                         f'{qual}{dims.quoted(dims.unquote(population.entity.split(".")[-1]))}')
+        value = f"COALESCE({piece},0)" if isinstance(rule, CountRule) else piece
+        selects.append(f"({value} {rule.op} {number(rule.value)}) AS hit")
     else:
         raise ToolError("该指标未登记数值门槛或计数口径，不能自动编译样本查询，请补充登记或手写 SQL。")
     candidates = {c.column.lower(): c for c in dims.candidates(catalog) if c.groupable}
     for pos, (label, column) in enumerate(zip(spec.axes, spec.axis_columns, strict=True)):
-        alias = "ab"[pos]
         candidate = candidates.get(column.lower())
         if candidate is None:
             raise ToolError(f"分组“{label}”的来源字段 {column} 不在可分组候选维度中，不能自动编译。")
         if candidate.hops:
-            joins.append(candidate.joins_sql(base_table))
-        selects.append(f"{candidate.value_sql()} AS {alias}")
-    where = [f"{month_expr} IN ('{spec.periods[0]}', '{spec.periods[1]}')"]
+            joins.append(candidate.joins_sql(base_table, alias))
+            value = candidate.value_sql()
+        else:
+            value = f'{qual}{dims.quoted(candidate.column)}'
+        selects.append(f"{value} AS {'ab'[pos]}")
+    where = [f"{population.month} IN ('{spec.periods[0]}', '{spec.periods[1]}')"]
     if population.condition and population.condition != "1":
         where.append(f"({population.condition})")
-    return "SELECT " + ", ".join(selects) + f" FROM {qualified} " + " ".join(joins) + " WHERE " + " AND ".join(where)
+    return "SELECT " + ", ".join(selects) + f" FROM {source} " + " ".join(joins) + " WHERE " + " AND ".join(where)
 
 
 def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule: CountRule | MeasurementRule | None = None) -> str:
@@ -286,7 +284,9 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         rule = order_count(catalog, spec, ctx.question, population_locked=bool(carry)) or measurement_rule(catalog, spec, ctx.question)
         if not spec.sql.strip():
             # 模型没写 SQL：按登记的分母、命中规则与维度列编译，不再让它自由拼 SQL。
-            spec = spec.model_copy(update={"sql": compile_sample(spec, catalog, ctx.question, rule)})
+            # 用已按 buyer_state 收窄后的 population，避免编译出来的样本漏掉州筛选。
+            spec = spec.model_copy(update={"sql": compile_sample(spec, catalog, ctx.question, rule,
+                                                                  population=population)})
         source = sample_sql(spec, catalog, ctx.question, count_rule=rule)
         fact = await run(summary_sql(population, source, spec.periods, rule))
         validate_sample(fact["rows"], spec.periods, check_hits=bool(rule))

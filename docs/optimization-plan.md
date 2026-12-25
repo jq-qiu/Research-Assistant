@@ -521,3 +521,14 @@ cd backend
 
 **边界**：`execution` 列在 holdout 中为 `not_available`（通用分类器需要显式 `expected_value`，holdout 的独立答案由 `score()` 逐项核对，未转成该参数）；两批题都是合成数据、单次运行，不能当真实业务正确率。
 
+---
+
+## 第二十三轮迭代（P7 编译路径的两个真缺陷）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R47 | `compile_sample` 直接读 `catalog.populations` 原始定义，忽略 `buyer_state` 收窄后的 `population`，编译出的样本 SQL 会漏掉州筛选 | `compile_sample(..., population=None)` 接收已收窄的 `population`，`compare` 传入局部变量 | `test_compiled_sample_keeps_buyer_state_filter` |
+| R48 | `population` 的 `month`/`entity`/`condition` 自带表别名（`orders o` → `o.order_id`），而 `compile_sample` 用 `"orders"` 无别名拼接，遇到含别名的分母直接 `SqlglotError` 解析失败 | 从 `population.entity` 取别名，`FROM "orders" o`，命中外键与维度列都带同一别名；`dimensions.Candidate.joins_sql(base_table, base_alias)` 同步支持别名 | 同上；6 项相关测试通过 |
+
+**回归**：全量 385 项通过。
+

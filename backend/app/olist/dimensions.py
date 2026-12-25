@@ -37,12 +37,13 @@ class Candidate:
             result["groupable"] = True
         return result
 
-    def joins_sql(self, base_table: str) -> str:
-        """生成 INNER JOIN 片段，接在分母主表（表名 base_table）之后。"""
+    def joins_sql(self, base_table: str, base_alias: str | None = None) -> str:
+        """生成 INNER JOIN 片段，接在分母主表（表名 base_table，可能带别名 base_alias）之后。"""
         clauses = []
         for child, child_key, parent, parent_key in self.hops:
+            parent_ref = base_alias if parent == base_table and base_alias else quoted(parent)
             clauses.append(f"JOIN {quoted(child)} ON {quoted(child)}.{quoted(child_key)}="
-                           f"{quoted(parent)}.{quoted(parent_key)}")
+                           f"{parent_ref}.{quoted(parent_key)}")
         return " ".join(clauses)
 
     def value_sql(self) -> str:
