@@ -491,3 +491,16 @@ cd backend
 
 **仍未做**：`RateTask.axes` 仍是 1–2 个（`test_dimension` 是事后追加，不改样本 SQL 的列数）；报告并未把 `test_dimension` 结果并入评分器断言（`evals/adaptive_grading.py` 只认 a/b 轴），所以 Level 3 目前只在离线链路生效、未计入既有评测分数。
 
+---
+
+## 第二十一轮迭代（P7 · 模型不再必须写 SQL：结构化编译的最小白名单）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R42 | 模型仍自由写 SQL（`SampleQuery.sql` / `Sample.sql` 都是必填），程序只能事后校验 | `Sample.sql` 改为可选；留空时 `experiments.compile_sample()` 按已登记的口径确定性生成样本查询：分母表的月份/主键、`MeasurementRule` 或 `CountRule` 的命中表达式、各维度列（经 `dimensions` 的共享键路径 join），已签收等筛选从 `Population.condition` 带入 | `test_compiler_generates_sample_sql_when_model_omits_it`、`test_compiler_refuses_domain_without_registered_rule` |
+| R43 | 没有登记命中规则时无法编译，需要明确拒绝 | `compile_sample` 在缺少 `MeasurementRule`/`CountRule` 时抛出 `ToolError`，不放宽校验 | 同上（`opaque` 库因单位未登记，走 `NeedsInput`） |
+
+**回归**：全量 381 项通过。
+
+**范围与边界**：这只覆盖「已登记 `measurements`（带单位）或 `order_count`（items/payments）」且维度在 `dimensions.candidates` 中 `groupable` 的指标。其余情况（自定义筛选、非登记命中条件、时间窗口外的口径）仍要求模型写 SQL，`sample_sql` 的结构校验与 `amount_problem` 检查保持不变。P7 是储备大项，这一轮只交出「让模型交出 SQL 的必经路径之外，存在一条确定性编译路径」，不承诺替换全部查询生成。
+

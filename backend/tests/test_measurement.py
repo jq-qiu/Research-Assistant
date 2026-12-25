@@ -223,3 +223,27 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ToolError, "逐对象"):
             await experiment_tools(catalog)[0].handler(spec, EvidenceContext("金额超过10元", ()))
 
+    async def test_compiler_generates_sample_sql_when_model_omits_it(self):
+        # P7：sql 留空时由程序按登记的分母、命中规则与维度列编译样本查询。
+        folder = self.folder / "compiler"
+        folder.mkdir()
+        db = replace(build(folder, "support", SCHEMAS["support"]),
+                     measurements=MEASUREMENTS["support"])
+        task = {**TASK, "sql": ""}
+        spec = Sample(**task)
+        result = await experiment_tools(db)[0].handler(spec, EvidenceContext(QUESTION, ()))
+        self.assertEqual([row[1:3] for row in result.data["rows"]], [[4, 1], [4, 3]])
+        self.assertEqual(result.data["measurement_check"]["unit"], "秒")
+        # 编译结果参与 sample_key，并且同一口径重复编译得到相同 key。
+        again = await experiment_tools(db)[0].handler(Sample(**task), EvidenceContext(QUESTION, ()))
+        self.assertEqual(result.data["sample_key"], again.data["sample_key"])
+
+    async def test_compiler_refuses_domain_without_registered_rule(self):
+        folder = self.folder / "compiler-opaque"
+        folder.mkdir()
+        db = replace(build(folder, "opaque", SCHEMAS["opaque"]),
+                     measurements=MEASUREMENTS["opaque"])
+        task = {**TASK, "sql": ""}
+        with self.assertRaises(NeedsInput):
+            await experiment_tools(db)[0].handler(Sample(**task), EvidenceContext(QUESTION, ()))
+
