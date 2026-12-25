@@ -189,7 +189,13 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
 
     async def compare(spec: Sample, ctx: EvidenceContext):
         carry = spec.carry if planned else None
-        probe_required = carry["probe"] if carry else requires_probe(ctx.question, spec.probe_request)
+        if carry:
+            probe_required = carry["probe"]
+        else:
+            probe_required = requires_probe(ctx.question, spec.probe_request)
+            if spec.probe_required is not None:
+                # 规划器声明与正则冲突时以正则（读用户原话）为准；声明仅在正则漏识别时补位。
+                probe_required = probe_required or spec.probe_required
         check_request(spec, ctx.question)
         comparison, path = constraints(ctx.question, spec.periods, spec.axes, spec.stop_when, carry)
         if not catalog.populations:

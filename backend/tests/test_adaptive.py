@@ -399,6 +399,24 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         levels = {c["name"]: c["level"] for c in passed.data["checks"]}
         self.assertEqual(levels["命中条件"], "not_available")
 
+    def test_planner_declared_probe_required_fills_unrecognized_phrasing(self):
+        from app.olist.rate_task import RateTask, bind_task
+        task = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+            axes=["州"], axis_columns=["customer_state"], hit_definition="取消率",
+            probe_request="", probe_required=True))
+        bound = bind_task(task, "调查取消率上升，按州分组", self.catalog)
+        self.assertTrue(bound["probe_required"])
+
+    def test_planner_declared_choice_fills_unsupported_phrasing(self):
+        from app.olist.rate_task import RateTask, bind_task
+        task = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"], population="all",
+            axes=["州", "买家类型"], axis_columns=["customer_state", "customer_id"],
+            hit_definition="取消率", probe_request="", choice=True))
+        bound = bind_task(task, "调查取消率上升，按州和买家类型分组，二选一", self.catalog)
+        self.assertEqual(bound["axes"], ["州"])
+
     def test_stopping_rule_keeps_planner_declaration_for_unlisted_phrasing(self):
         from app.olist.rate_task import stopping_rule
         # “找出…就停”不在旧词表里，会退回 model 丢掉规划器的判据。

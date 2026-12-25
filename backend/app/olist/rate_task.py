@@ -32,6 +32,8 @@ class RateTask(Arguments):
     probe_request: str = Field(default="", max_length=120, description="剔除重点组复查原文，未要求时留空")
     probe_target: Literal["a", "b"] | None = Field(default=None, description="用户指定的复查分组位置，未指定时为空")
     investigation_order: Literal["free", "first", "both"] | None = Field(default=None, description="规划器声明的调查顺序，未知为空")
+    probe_required: bool | None = Field(default=None, description="规划器声明的复查意图，未知为空")
+    choice: bool | None = Field(default=None, description="规划器声明用户要求任选一个维度，未知为空")
     stop_when: Literal["model", "major_mix", "major_within", "major_either"] = "model"
     buyer_state: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
 
@@ -50,7 +52,7 @@ PLAN = """只读取题面和给定表结构，制定一份两期比率任务。�
 可执行时返回 {"decision":"approve","task":{"metric":"原问题中连续的指标短语","direction":"up",
 "periods":["YYYY-MM","YYYY-MM"],"population":"all","axes":["原文维度"],"axis_columns":["对应的原始列名"],
 "hit_definition":"原问题中连续的命中条件短语","probe_request":"","stop_when":"model","probe_target":null,
-"investigation_order":"free"}}。
+"investigation_order":"free","probe_required":false,"choice":false}}。
 metric 和 hit_definition 必须逐字摘录，保留不等号、数值、单位和边界；命中条件隐含于指标时可重复指标短语。
 metric 只填指标名称，省略“按某月统计的”等时间修饰语。
 direction 按问题要验证的方向选择 up 或 down。periods 依次为基准月、调查月，计算调查月减基准月。
@@ -63,6 +65,8 @@ stop_when 默认为 model。找出贡献最大的组、剔除后复查都用 mod
 仅明确要求找到主要因素就停止时，构成选 major_mix、组内选 major_within、明确说任一均可才选 major_either。
 investigation_order：用户明确要求先查一个再决定是否查另一个时填 first；要求两个都查时填 both；否则 free。
 probe_target：用户明确指定复查的维度位置，填 a 或 b；未指定填 null。
+probe_required：用户明确要求剔除某组后复查时填 true；否定或仅筛选时填 false。
+choice：用户明确要求从候选维度中任选一个时填 true（axes 只写选中的一个）；否则填 false。
 历史和 previous 仅用于解析追问，本轮明确要求优先。Olist 只看某个买家州时 buyer_state 填两字母大写代码。
 不支持其他额外筛选时请澄清。"""
 
@@ -196,8 +200,21 @@ def constraints(question: str, periods: list[str], axes: list[str], stop: str, c
     return {**comparison, "lag": lag}, FactorPath(**carry["path"])
 
 
-def single_choice(question: str, groups: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """明确要求任选一项时，沿用规划器的首选项，不能将备选项拼成一个分组名。"""
+def single_choice(question: str, groups: list[tuple[str, str]], declared: bool | None = None):
+    """明确要求任选一项时，沿用规划器的首选项，不能将备选项拼成一个分组名。
+
+    declared 为规划器声明（True/False/None）。正则识别到「任选」时与声明冲突则以正则
+    （读的是用户原话）为准；正则识别不到且声明为 True 时补位。
+    """
+    detected = _single_choice_regex(question, groups)
+    if detected is not None:
+        return detected
+    if declared:
+        return groups[:1]
+    return groups
+
+
+def _single_choice_regex(question: str, groups: list[tuple[str, str]]):
     for clause in re.split(r"[，,。！？；;]", compact(question)):
         if not re.search(r"二选一|选其一|(?:自选|任选|任取|选择?).{0,24}?(?:一个|一项|一种)", clause):
             continue
@@ -208,7 +225,7 @@ def single_choice(question: str, groups: list[tuple[str, str]]) -> list[tuple[st
                    for label, _ in groups):
             raise RepairablePlan("ambiguous_choice")
         return groups[:1]
-    return groups
+    return None
 
 
 def probe_target_label(question: str, axes: list[str]) -> str | None:
@@ -245,7 +262,7 @@ def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
               if column.lower() not in time_columns]
     if not groups:
         raise NeedsInput("比较月份本身不能解释两期差异，请指定一个业务分组维度。")
-    groups = single_choice(question, groups)
+    groups = single_choice(question, groups, task.choice)
     values["axes"] = [label for label, _ in groups]
     values["axis_columns"] = [column for _, column in groups]
     # 复查目标必须在维度裁剪之后换算，否则被删掉的维度会让 a/b 指错。

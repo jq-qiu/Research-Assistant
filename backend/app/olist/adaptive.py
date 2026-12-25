@@ -154,7 +154,12 @@ def verify(scope, evidence, gaps):
                 raise ToolError("日期覆盖判断与实际窗口统计不一致。")
         if data["population"]["id"] != args["population"]:
             raise ToolError("分母核验和声明的统计范围不一致。")
-        probe_required = carry["probe"] if carry else requires_probe(scope["question"], args["probe_request"])
+        if carry:
+            probe_required = carry["probe"]
+        else:
+            probe_required = requires_probe(scope["question"], args["probe_request"])
+            if args.get("probe_required") is not None:
+                probe_required = probe_required or args["probe_required"]
         if data["probe_required"] != probe_required:
             raise ToolError("复查要求与当前问题不符，请按当前口径重查。")
         probe_target = args.get("probe_target")

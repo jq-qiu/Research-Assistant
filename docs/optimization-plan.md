@@ -73,20 +73,25 @@ $env:PYTHONPATH='.'; .\.venv\Scripts\python.exe -B -X utf8 -c `
 
 ---
 
-## P1-1 · 中文正则约束 → 结构化任务定义（部分实现）
+## P1-1 · 中文正则约束 → 结构化任务定义（已实现）
 
-**已做**：
+**做法**：规划器在 `PLAN` 里直接声明结构化字段，正则退居「兜底 + 一致性校验」。
+- 正则识别到 → 以正则（读的是用户原话）为准，防止模型误读；
+- 正则识别不到 → 用规划器声明补位（覆盖口语化/非典型说法）。
 
-- `RateTask.investigation_order`（`free/first/both`）与 `PLAN` 提示要求规划器直接声明调查顺序；`probe_target` 已在上一步结构化。
-- `factor_path(..., declared_order=None)`：正则未识别出顺序时，用规划器声明补位（覆盖「地区和星期都看看」这类非典型说法）；正则明确识别时声明不能推翻。
-- `constraints(...)` 透传 `declared_order`；`adaptive.verify()` 读取 `args.get("investigation_order")`。
+**已结构化的字段**：
 
-**未做（保留为后续）**：
+| 字段 | 规划器声明 | 正则兜底 | 说明 |
+|---|---|---|---|
+| `investigation_order` | `free / first / both` | `factor_path` | 顺序约束 |
+| `probe_target` | `a / b / null` | `probe_target_index` | 复查对象 |
+| `probe_required` | `true / false` | `requires_probe` | 复查意图（否定句仍由正则压制） |
+| `choice` | `true / false` | `single_choice` | 任选一个维度 |
+| `stop_when` | `major_mix / major_within / major_either / model` | `stopping_rule` | 停止判据 |
 
-- 把全部中文正则（`check_request`、`stopping_rule`、`single_choice`、`requires_probe`）替换成规划器字段。这些正则当前仍作为一致性校验与兜底，回退风险大；已有一项（`investigation_order`）走通新路径，其余按需迁移。
-- `probe_target` 的模型自主声明：目前 `probe_target` 仍以正则优先，模型声明仅在为空时保留。
+**保留为校验（不再作为唯一来源）**：`check_request` 的 `direction` 与 `rate_comparison` 校验用户原话与规划器声明是否一致；`stopping_rule` 在题面明确提到「构成/组内」时仍以题面为准。
 
-**验收**：`test_planner_declared_order_fills_unrecognized_phrasing`、`test_investigation_order_is_kept_in_bound_task` 通过；原有 50 项相关测试全绿。
+**验收**：`test_planner_declared_order_fills_unrecognized_phrasing`、`test_investigation_order_is_kept_in_bound_task`、`test_planner_declared_probe_required_fills_unrecognized_phrasing`、`test_planner_declared_choice_fills_unsupported_phrasing` 通过；全量 369 项通过。
 
 ---
 
