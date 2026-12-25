@@ -584,3 +584,16 @@ cd backend
 
 **仍保留**：`investigation.py` 的 `Goal/SavedGoal` 与 `rate_task.py` 的 `RateTask/FactorPath` 两套结构尚未合并成同一模型（本轮只统一了它们共用的判据与词表）；完整合并是下一个大项。
 
+---
+
+## 第二十八轮迭代（C6：工程层 P15 / P18）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| P15 | `checkpoints/` 与 `runs.sqlite3` 只增不减，无清理入口 | 新增 `backend/app/maintenance.py` 的 `prune(directory, days)`：按 mtime 删过期检查点；删 `runs` 里非 `running` 的运行及其 `events`。CLI `python -m app --prune DAYS`（实测清理本机 4 个旧检查点） | `test_prune_removes_stale_checkpoints_and_finished_runs` |
+| P18 | `usage.py` 只报 token，无成本字段 | `RunUsage` 增加可选单价与 `cost` 属性；单价来自 `LLM_PROMPT_PRICE_PER_1K` / `LLM_COMPLETION_PRICE_PER_1K`，未配置时 `cost=None` | `CostTests` 2 项 |
+
+**回归**：全量 402 项通过。
+
+**仍为已知边界**：P16（沙箱并发与全局并发串行化）保留为声明；P17 已澄清为程序拼接报告。
+

@@ -258,3 +258,61 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
         async with self.client(lambda _: httpx.Response(
                 200, json={"choices": [{"message": {"content": "已切换"}}]})) as client:
             self.assertEqual((await client.chat([]))["content"], "已切换")
+
+class CostTests(unittest.TestCase):
+    def test_cost_is_none_without_prices_and_computed_with_prices(self):
+        # P18：未配置单价时 cost 为 None（不代表免费）；配置后按 元/千 token 计算。
+        from app.models.usage import RunUsage, TokenUsage
+        records = [TokenUsage(1000, 500, 1500)]
+        plain = RunUsage.summarize(records, 1)
+        self.assertIsNone(plain.cost)
+        priced = RunUsage.summarize(records, 1, prompt_price=0.002, completion_price=0.008)
+        self.assertAlmostEqual(priced.cost, 1000*0.002/1000 + 500*0.008/1000)
+
+    def test_env_prices_flow_into_run_usage(self):
+        import os
+        from app.models.usage import TokenUsage
+        from app.runtime.state import State
+        state = State(messages=[], sink=lambda e: None, run_id="r", question="q")
+        state.token_records.append(TokenUsage(2000, 1000, 3000))
+        old = {k: os.environ.get(k) for k in ("LLM_PROMPT_PRICE_PER_1K", "LLM_COMPLETION_PRICE_PER_1K")}
+        os.environ["LLM_PROMPT_PRICE_PER_1K"] = "0.001"
+        os.environ["LLM_COMPLETION_PRICE_PER_1K"] = "0.002"
+        try:
+            usage = state.usage
+            self.assertAlmostEqual(usage.cost, 2000*0.001/1000 + 1000*0.002/1000)
+        finally:
+            for k, v in old.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
+
+class PruneTests(unittest.TestCase):
+    def test_prune_removes_stale_checkpoints_and_finished_runs(self):
+        # P15：显式清理入口，按 TTL 删检查点；runs.sqlite3 清非 running 的运行。
+        import sqlite3, tempfile, time
+        from pathlib import Path
+        from app.maintenance import prune
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "checkpoints").mkdir()
+            old = folder / "checkpoints" / "old.sqlite3"
+            old.write_bytes(b"x")
+            os_time = time.time() - 10 * 86400
+            import os
+            os.utime(old, (os_time, os_time))
+            fresh = folder / "checkpoints" / "fresh.sqlite3"
+            fresh.write_bytes(b"y")
+            db = sqlite3.connect(folder / "runs.sqlite3")
+            db.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, dataset TEXT, question TEXT, status TEXT, last_seq INTEGER)")
+            db.execute("CREATE TABLE events (run_id TEXT, seq INTEGER, turn INTEGER, elapsed_ms INTEGER, kind TEXT, data TEXT)")
+            db.execute("INSERT INTO runs VALUES ('old','d','q','completed',1)")
+            db.execute("INSERT INTO runs VALUES ('live','d','q','running',1)")
+            db.commit(); db.close()
+            removed = prune(folder, days=7)
+            self.assertEqual(removed["checkpoints"], 1)
+            self.assertTrue(fresh.exists())
+            check = sqlite3.connect(folder / "runs.sqlite3")
+            ids = {r[0] for r in check.execute("SELECT run_id FROM runs")}
+            check.close()
+            self.assertEqual(ids, {"live"})
+

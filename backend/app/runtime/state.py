@@ -45,7 +45,17 @@ class State:
 
     @property
     def usage(self) -> RunUsage:
-        return RunUsage.summarize(self.token_records, self.turns)
+        # 单价可选，由部署方通过环境变量配置（元/千 token）；未配置则 cost 为 None。
+        import os
+        def price(name):
+            raw = os.environ.get(name)
+            try:
+                return float(raw) if raw is not None else None
+            except ValueError:
+                return None
+        return RunUsage.summarize(self.token_records, self.turns,
+                                  prompt_price=price("LLM_PROMPT_PRICE_PER_1K"),
+                                  completion_price=price("LLM_COMPLETION_PRICE_PER_1K"))
 
     def emit(self, kind: str, **data) -> None:
         self.seq += 1

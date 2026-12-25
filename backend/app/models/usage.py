@@ -33,11 +33,22 @@ class RunUsage:
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None
+    # 成本计量：单价由部署方按所用模型配置（元/千 token）；未配置时为 None，不代表免费。
+    prompt_price: float | None = None
+    completion_price: float | None = None
+
+    @property
+    def cost(self) -> float | None:
+        if self.prompt_tokens is None or self.prompt_price is None or self.completion_price is None:
+            return None
+        return (self.prompt_tokens * self.prompt_price + self.completion_tokens * self.completion_price) / 1000
 
     @classmethod
-    def summarize(cls, records: list[TokenUsage], turns: int) -> "RunUsage":
+    def summarize(cls, records: list[TokenUsage], turns: int, *,
+                  prompt_price: float | None = None, completion_price: float | None = None) -> "RunUsage":
         if not records:
-            return cls(0, turns, None, None, None)
+            return cls(0, turns, None, None, None, prompt_price, completion_price)
         prompt = sum(item.prompt_tokens for item in records)
         completion = sum(item.completion_tokens for item in records)
-        return cls(len(records), turns - len(records), prompt, completion, prompt + completion)
+        return cls(len(records), turns - len(records), prompt, completion, prompt + completion,
+                   prompt_price, completion_price)

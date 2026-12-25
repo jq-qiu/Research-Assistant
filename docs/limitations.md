@@ -124,10 +124,10 @@
 
 | 编号 | 问题 | 现状 | 处置 |
 |---|---|---|---|
-| P15 | 无数据保留/清理策略 | `runs.sqlite3`、`checkpoints/` 无 TTL，`runs`/`events`/`uploads` 只增不减 | 写进边界：工作台限本机单进程、明文保存、演示前不处理；需要时再加重试/清理命令 |
+| P15 已处理 | 无数据保留/清理策略 | `runs.sqlite3`、`checkpoints/` 原来无 TTL | 新增 `app/maintenance.py` 的 `prune(directory, days)` 与 `python -m app --prune DAYS`：按 mtime 删过期检查点，删非 running 的历史运行与事件；默认不自动清理 |
 | P16 | 沙箱并发与全局并发不一致 | `executor.py` 信号量 3，`sandbox.py` 每次调用新建 `AsyncMonty(max_processes=1)` 池 | 记录为已知行为：并发执行多个 `execute_python` 会串行化，不影响正确性 |
 | P17 已澄清 | 报告句子本身无结构化校验 | 实际两处都已是程序拼接：两期比率调查走 `adaptive.py` 的 `lines`，通用表格模式走 `tools/general.py` 的 `verify_general` 拼 `lines`（`Review.answer`）；模型的 `reviewer` 只负责判定通过/补算，不产出正文 | 无需改动；文档按现状更正（此前写成「通用模式最终文字由模型输出」与代码不符） |
-| P18 | 无成本计量，只能报 token | `usage.py` 只统计 token，无单价/金额字段 | 对照实验只报 token 与耗时，文档注明未计费 |
+| P18 已处理 | 无成本计量，只能报 token | `usage.py` 原来只统计 token | `RunUsage` 增加可选 `prompt_price/completion_price` 与 `cost` 属性；单价由环境变量 `LLM_PROMPT_PRICE_PER_1K`/`LLM_COMPLETION_PRICE_PER_1K` 配置，未配置时 `cost=None`（不代表免费） |
 
 **已完成的工程项**：
 

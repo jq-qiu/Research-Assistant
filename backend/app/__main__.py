@@ -112,6 +112,8 @@ async def main() -> int:
     parser.add_argument("--evidence-out", type=Path, help="通用或多表分析成功后保存证据，多表包含 SQL")
     parser.add_argument("--verification", choices=("hybrid", "rules"), default="hybrid",
                         help="默认独立调用模型审查报告，自主调查还会预检字段。rules 仅做规则核验")
+    parser.add_argument("--prune", type=float, metavar="DAYS", default=None,
+                        help="按 TTL（天）清理本地检查点与非运行中的历史运行，不执行分析")
     parser.add_argument("--max-turns", type=int, default=Budget.max_turns)
     parser.add_argument("--max-calls", type=int, default=Budget.max_calls)
     parser.add_argument("--max-tokens", type=int, default=Budget.max_tokens, help="每轮模型输出上限")
@@ -120,6 +122,12 @@ async def main() -> int:
     parser.add_argument("--tool-timeout", type=float, default=Budget.tool_timeout, help="单工具超时秒数")
     parser.add_argument("--timeout", type=float, default=Budget.timeout, help="总超时秒数")
     args = parser.parse_args()
+    if args.prune is not None:
+        from app.maintenance import prune
+
+        removed = prune(CHECKPOINT_DIR.parent, days=args.prune)
+        print(f"已清理检查点 {removed['checkpoints']} 个、历史运行 {removed['runs']} 条")
+        return 0
     if args.adaptive and (args.mode != "olist" or args.hybrid_search):
         parser.error("--adaptive 仅适用于 olist 的独立比率调查，不能同时使用 --hybrid-search")
     if args.hybrid_search and args.mode != "olist":
