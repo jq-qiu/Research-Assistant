@@ -38,38 +38,37 @@
 - 两套各自有 `schedule`、`remember`、`scope_only`、`recall_mode`、`verify`，在 `agent.py:224-226` 和 `adaptive.py` 分别注册。
 - **影响**：完成判断散在 `submit_when`、`verify`、`FactorPath`、`constraints` 多处，根因是这套分裂，不是"缺一个集中模块"。
 
-### L4 所谓的语义层目前是文档，不是模型
+### L4 语义层：维度已从数据读，指标定义仍是业务常量（部分完成）
 
-- `semantics.py` 137 行是五个 Olist 指标（差评率、复购率、留存率等）的 SQL 字符串加中文定义，按业务写死。
-- `retrieval/business.py` 里的 `OLIST` 业务说明是纯文本，`investigation.py:208` 用 `HybridSearch` 检索它。
-- 没有维度可用性判定（哪个维度能用来解释哪个指标），那张表目前藏在提示词和正则里，不在数据里。
-- **影响**：六类业务对象确实能补这块，但要承认现在的语义层是文档。
+- **已完成**：`backend/app/olist/dimensions.py` 从快照实测低基数分组字段（沿共享键最多两跳，排除主键/`*_id`/月份列/数值度量列），输出 `{column, table, distinct, join, groupable}`，并进入 `rate_planner` 的 payload、`adaptive_prompt` 与 investigation 的候选维度清单。
+- **仍是文档/常量**：`semantics.py` 里五个 Olist 指标的 SQL 与中文定义（官方口径）、`DIMENSIONS`/`FACTORS` 映射仍是业务常量；指标级语义定义未搬进数据。
 
-### L5 核验以对账为主，独立复算只覆盖两个命中条件
+### L5 核验以对账为主（独立复算已扩到原始明细）
 
 - `consistent()`（分组加总 = 汇总）、`reconcile()`（剔除结果 = 汇总 − 该组）、`validate_sample()`（期内唯一、hit 为 0/1）都是内部一致性对账。
-- 独立的逐单复算只有商品件数和支付笔数，且两者都来自**导入时预聚合的同一张 `order_totals`**。查询和核验用同一份数据源，不是从原始明细独立重算。
-- 核验结果目前只有"通过 / 不通过"，没有 `not_available` / `not_applicable` 两档。
-- **影响**：前端把"分组汇总对账"和"独立复算"并列打勾，与"缺少独立来源不能显示通过"的原则冲突。
+- **已完成**：`MeasurementRule` 的 `audit` 与 `CountRule` 的 `audit_sql` 改为从原始明细表（`order_items` / `payments`）按实体重新 `SUM`/`COUNT` 逐单复算，与查询读的 `order_totals` 不同源；`describe()` 带 `independent: True`，四档记 `independent` 而不是 `consistency`。
+- 核验结果已分四档 `passed / failed / not_available / not_applicable`。
+- **仍存在**：未登记 `audit` 的新业务指标只能记 `consistency`；独立复算仍只覆盖登记了原始明细来源的指标。
 
-### L6 自主调查只到 Level 2
+### L6 自主调查 Level 3（事后追加维度）已实现，仍有边界
 
-- 两期比率调查的候选维度最多 2 个（`RateTask.axes`），由规划器在查询前一次性定死。
-- "是否调查够了"是 `sufficient()` 的固定阈值（同向且 ≥ 总变化的 50%），不是假设驱动。
-- Level 3（自主提出假设、根据证据改变方向）没有实现。
-- **影响**：这是已知状态，不是缺陷；说"具备自主调查"时要限定在"可选维度内"。
+- 两期比率调查的样本 SQL 仍只预留最多 2 个维度（`RateTask.axes`）。
+- **已完成**：新增 `test_dimension(sample_id, column)` 工具——模型在两个已声明维度都不足以解释时，可从实测候选维度清单中挑一个 `groupable` 字段追加检验，程序按共享键路径自动生成查询。
+- **约束**：只在 `factor_path.order == "free"`、`stop == "model"`、已声明维度都已检验时允许；`verify` / `evaluate` 共用 `walk` 校验。
+- "是否调查够了"仍是 `sufficient()` 的固定阈值（同向且 ≥ 总变化的 50%）。
+- **未覆盖**：Level 3 的结果不进 `adaptive_grading` 的评分断言（评分器只认 a/b 两轴）；报告结构仍以 a/b 为主。
 
-### L7 模型仍然自由写 SQL
+### L7 模型仍可写 SQL，但已有一条确定性编译路径
 
-- `experiments.py:29` 的 `SampleQuery.sql` 和 `:33` 的 `Sample.sql` 是模型填的 SQL 字符串，程序只在事后校验（别名、分组列、集合、hit 范围）。
-- 要在查询生成阶段就限制，需要 `SampleSpec → Query Compiler`，这是方案里工作量最大的一块，不是可选项。
-- 附带硬约束：`reader.py:1` 每次查询是独立子进程、独立连接，临时表不能跨调用复用，所以"基础样本落盘、后续维度直接 join"的中间结果方案当前架构做不到，需要先改进程模型或做物化。
+- `Sample.sql` 已改为可选：留空时 `experiments.compile_sample()` 按已登记的分母（`Population`）、命中规则（`MeasurementRule` / `CountRule`）和维度列（`dimensions.candidates` 的 `groupable`）确定性生成样本查询，模型不再必须写 SQL。
+- **仍存在**：只有登记了 `measurements`（有单位）或 `order_count`（items/payments）且维度可分组时才走编译；其余情况模型仍写 SQL，程序只在事后校验（别名、分组列、集合、hit 范围）。
+- 附带硬约束不变：`reader.py` 每次查询独立子进程、独立连接，临时表不能跨调用复用。
 
-### L8 评测归因靠事后日志，样本量小
+### L8 评测已扩到第二批 holdout 并输出四列归因，样本量仍小
 
-- `adaptive_grading.py`、`check_holdout.py` 判"通过 / 失败"，四列归因（理解 / 计算 / 路径 / 报告）是从日志事后归类，不是每题有独立判据。
-- 轨迹评测（无序、子集、超集匹配）没有，只有调用顺序是否合法的硬编码检查。
-- 样本量：holdout 7 题、adaptive 5 题、transfer 若干条，都是自建合成数据、单次运行。文档已写明"不能估算真实业务正确率"。
+- **已完成**：`holdout_cases.BATCH2` 两个新库 4 题；`check_holdout.py --batch batch2` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
+- **仍存在**：`execution` 列在 holdout 中为 `not_available`（独立答案由 `score()` 逐项核对，未转成通用分类器的 `expected_value`）。
+- 样本量：首批 7 题 + 第二批 4 题、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型复测：首批 7/7、第二批第三次 4/4。文档已写明"不能估算真实业务正确率"。
 
 ### L9 只支持 SQLite，单连接子进程
 
@@ -84,7 +83,12 @@
 |---|---|---|---|---|---|
 | 已撤销 | ~~`sufficient()` 双重职责~~：复核后不成立，`criterion()` 已按停止规则选 effect | — | — | — | `major_within` + mix 60% 实测返回 False（继续调查） |
 | P0 | 结构化复查目标：`RateTask` 加 `probe_target`，`Probe` 与 `verify` 校验剔除维度 | L5 | 1–2 天 | 高：关掉真实漏洞 | 用户要买家州、Agent 复查星期 → 拒绝 |
-| P1 | 把中文正则约束换成语义绑定（TaskSpec） | L2 | 3–5 天 | 高：语义层和语言层解耦 | 同义改写句式仍能识别约束 |
+| P1 部分完成 | 把中文正则约束换成语义绑定：`probe_required` / `choice` / `stop_when` / `investigation_order` / `probe_target` 已由规划器字段声明，正则退为兜底 | L2 | — | 高 | `test_planner_declared_*` |
+| P4 部分完成 | 候选维度从快照实测（`dimensions.py`） | L4 | — | 中 | 新库也能列出可分组维度 |
+| P5 已完成 | 命中条件按原始明细逐单复算，四档区分独立来源 | L5 | — | 中 | `test_registered_detail_audit_makes_hit_check_independent` |
+| P6 已完成（有限） | `test_dimension` 事后追加维度（Level 3） | L6 | — | 中 | 端到端 `compare → test_factor → test_dimension` |
+| P7 部分完成 | `Sample.sql` 留空时确定性编译 | L7 | — | 高但重 | 已登记口径下模型不用写 SQL |
+| P8 部分完成 | 第二批 holdout 4 题 + 四列归因输出 | L8 | — | 中 | 真机 4/4（第三次） |
 | P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 359 项行为不变 |
 | P1 | 核对等级加四档（passed / failed / not_available / not_applicable） | L5 | 1–2 天 | 中：前端不再把对账当独立复算 | 无独立来源的检查显示为 not_available |
 | P2 | 证据存 `sample_key` / `parent_id` / `dimension_id`，失效按 `sample_key` 判断 | L3 L7 | 2–3 天 | 中：改月份全失效、改维度只失效该分支 | 三条构造用例 |

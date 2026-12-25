@@ -111,3 +111,20 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
             columns = {item["column"] for item in captured["dimensions"]}
             self.assertIn("customer_state", columns)
             self.assertIn("order_status", columns)
+
+    def test_numeric_measure_columns_are_not_grouping_dimensions(self):
+        # 真实模型在第二批 holdout 里把 wait_minutes / rework 当成可分组维度追加，属于误用。
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
+        from check_unseen_db import build
+        from holdout_cases import SCHEMAS_BATCH2
+        from app.olist import dimensions
+
+        with TemporaryDirectory() as directory:
+            clinic = build(Path(directory), "clinic", SCHEMAS_BATCH2["clinic"])
+            repair = build(Path(directory), "repair", SCHEMAS_BATCH2["repair"])
+            self.assertEqual([c.column for c in dimensions.candidates(clinic)], ["clinic"])
+            self.assertEqual([c.column for c in dimensions.candidates(repair)], ["crew"])
+

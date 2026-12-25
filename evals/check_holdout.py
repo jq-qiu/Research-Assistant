@@ -9,10 +9,17 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from holdout_cases import COUNTS, GROUPS, SCHEMAS, TRIALS
+from holdout_cases import BATCH2, COUNTS, GROUPS, SCHEMAS, TRIALS
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def batch(name):
+    """按名称返回一批题目（默认首批，batch2 为新增第二批）。"""
+    if name == "batch2":
+        return BATCH2["trials"], BATCH2["counts"], BATCH2["groups"], BATCH2["schemas"]
+    return TRIALS, COUNTS, GROUPS, SCHEMAS
 
 
 def score(case, result, *, counts=COUNTS, groups=GROUPS):
@@ -42,7 +49,8 @@ def score(case, result, *, counts=COUNTS, groups=GROUPS):
         if f"期次 {month} · 样本数 {n} · 命中数 {hits} " not in result.answer:
             return "计算错误"
     confirmed = (delta > 0) if case.direction == "up" else (delta < 0)
-    tail = cases[start+1:]
+    # Level 3 追加维度（test_dimension）是额外分析，不算路径偏离；其余结果照原规则核对。
+    tail = [e for e in cases[start+1:] if e.get("name") != "test_dimension"]
     if not confirmed:
         return "通过" if not tail and "未出现预期的" in result.answer else "理解错误"
     if len(tail) != 1 or tail[0]["name"] != "test_factor" or tail[0]["arguments"]["sample_id"] != start+1:
@@ -62,21 +70,35 @@ async def run(args):
     from app.runtime.agent import Agent
     from check_unseen_db import build
 
+    trials, counts, groups, schemas = batch(args.batch)
     digest = hashlib.sha256(Path(__file__).with_name("holdout_cases.py").read_bytes()).hexdigest()
     scores = Counter()
     with TemporaryDirectory() as temp, args.out.open("x", encoding="utf-8") as out:
         folder = Path(temp)
-        catalogs = {key: build(folder, key, ddl) for key, ddl in SCHEMAS.items()}
+        catalogs = {key: build(folder, key, ddl) for key, ddl in schemas.items()}
         async with ModelClient(ROOT / "backend" / ".env") as model:
-            for case in TRIALS:
+            for case in trials:
                 cat = catalogs[case.db]
                 session = Session(case.session, cat.version, folder / "history.db") if case.session else None
                 agent = Agent(model, adaptive_registry(cat), adaptive_prompt(cat), session=session)
                 events = []
                 result = await agent.run(case.question, on_event=events.append)
-                verdict = score(case, result)
+                from four_axis import classify
+                from trajectory import Expectation
+                verdict = score(case, result, counts=counts, groups=groups)
+                # 四列归因：理解 / 计算 / 路径 / 报告，互不替代。
+                if case.missing:
+                    required = ()
+                elif result.status == "completed":
+                    required = ("compare_rate", "test_factor")
+                else:
+                    required = ()
+                columns = classify(result, Expectation(required, "subset") if required else None,
+                                   report_check=lambda r: "" if score(case, r, counts=counts, groups=groups) == "通过"
+                                   else score(case, r, counts=counts, groups=groups))
                 scores[verdict] += 1
                 record = dict(key=case.key, batch=digest, model=model.chat_model, verdict=verdict,
+                              columns=columns,
                               status=result.status, reason=result.reason, tokens=result.usage.total_tokens,
                               turns=result.turns, calls=result.calls, answer=result.answer,
                               plan_retries=[e.data["code"] for e in events if e.kind == "plan.retry"],
@@ -88,11 +110,12 @@ async def run(args):
                 print(json.dumps(record, ensure_ascii=False), file=out, flush=True)
                 print(case.key, verdict, result.reason, result.usage.total_tokens, flush=True)
     print(dict(scores))
-    return int(scores["通过"] != len(TRIALS))
+    return int(scores["通过"] != len(trials))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", type=Path, default=ROOT / "backend")
+    parser.add_argument("--batch", choices=("batch1", "batch2"), default="batch1")
     parser.add_argument("--out", required=True, type=Path)
     sys.exit(asyncio.run(run(parser.parse_args())))

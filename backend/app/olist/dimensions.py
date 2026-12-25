@@ -100,10 +100,14 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
             return ()
         columns: dict[str, list[str]] = {}
         keys: dict[str, set[str]] = {}
+        numeric: set[tuple[str, str]] = set()
         for table in tables:
             info = db.execute(f"PRAGMA table_info({quoted(table)})").fetchall()
             columns[table] = [row[1] for row in info]
             keys[table] = {row[1] for row in info if row[5]}
+            # 数值列是度量不是分组维度（如等待分钟、返工标记），不能作为候选分组。
+            numeric |= {(table, row[1]) for row in info
+                        if any(kind in (row[2] or "").upper() for kind in ("INT", "REAL", "NUM", "FLOA", "DOUB"))}
         pk_any = {column for table in tables for column in keys[table]}
         edges = _graph(db, tables, columns)
         # 沿共享键从分母表向外找，最多两跳；记录是否全程无放大与连接路径。
@@ -131,6 +135,8 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                     continue
                 # 任何表的主键列都是对象身份，不能当分组维度。
                 if column in keys[table] or column in pk_any or column.lower().endswith("_id"):
+                    continue
+                if (table, column) in numeric:
                     continue
                 distinct = db.execute(
                     f"SELECT COUNT(DISTINCT {quoted(column)}) FROM {quoted(table)}").fetchone()[0]

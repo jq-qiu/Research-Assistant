@@ -40,3 +40,34 @@ class HoldoutTests(unittest.TestCase):
         self.assertEqual(score(case, result), "澄清错误")
         result.status = "failed"
         self.assertEqual(score(case, result), "执行失败")
+
+    def test_batch2_independent_counts_match_queries(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evals"))
+        from holdout_cases import BATCH2
+        queries = {
+            "clinic": "SELECT seen_month,clinic,COUNT(*),SUM(wait_minutes>15) FROM visit GROUP BY 1,2",
+            "repair": "SELECT opened_month,crew,COUNT(*),SUM(rework) FROM work_order GROUP BY 1,2",
+        }
+        for name, ddl in BATCH2["schemas"].items():
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(ddl)
+                got = {(m, g): (n, hits) for m, g, n, hits in db.execute(queries[name])}
+                # COUNTS 存每期逐组命中数，与独立 SQL 查出的每期逐组计数一致。
+                for month, per_group in BATCH2["counts"][name].items():
+                    for expected_hits, group in zip(per_group, BATCH2["groups"][name], strict=True):
+                        self.assertEqual(got[(month, group)], (2, expected_hits))
+
+    def test_batch2_grades_with_same_scorer(self):
+        from holdout_cases import BATCH2
+        trials, counts, groups, schemas = BATCH2["trials"], BATCH2["counts"], BATCH2["groups"], BATCH2["schemas"]
+        case = trials[0]   # 2025-04 → 2025-05，上升：(1+1)=2 → (2+2)=4
+        args = dict(periods=list(case.periods), direction=case.direction)
+        result = SimpleNamespace(status="completed", answer="变化 +50.000 个百分点。[1]\n"
+            "期次 2025-04 · 样本数 4 · 命中数 2 · 期次 2025-05 · 样本数 4 · 命中数 4 ",
+            evidence=[dict(name="compare_rate", arguments=args,
+                           data={"rows": [["2025-04", 4, 2], ["2025-05", 4, 4]]}),
+                      dict(name="test_factor", arguments={"sample_id": 1},
+                           data={"rows": [["一院", 2, 1, 2, 2], ["二院", 2, 1, 2, 2]]})])
+        # 第 [2] 行缺失引用：报告列应判计算错误
+        self.assertEqual(score(case, result, counts=counts, groups=groups), "计算错误")
+

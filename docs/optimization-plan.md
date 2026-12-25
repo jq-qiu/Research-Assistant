@@ -504,3 +504,20 @@ cd backend
 
 **范围与边界**：这只覆盖「已登记 `measurements`（带单位）或 `order_count`（items/payments）」且维度在 `dimensions.candidates` 中 `groupable` 的指标。其余情况（自定义筛选、非登记命中条件、时间窗口外的口径）仍要求模型写 SQL，`sample_sql` 的结构校验与 `amount_problem` 检查保持不变。P7 是储备大项，这一轮只交出「让模型交出 SQL 的必经路径之外，存在一条确定性编译路径」，不承诺替换全部查询生成。
 
+---
+
+## 第二十二轮迭代（P8 · 新一批 holdout 与四列归因输出）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| R44 | 评测只有首批 7 题且 holdout 输出无四列归因 | `holdout_cases.BATCH2` 新增两个库（clinic/repair）4 题；`check_holdout.py` 增加 `--batch batch1|batch2`，每条记录带 `columns`（understanding / execution / trajectory / report） | `test_batch2_independent_counts_match_queries`、`test_batch2_grades_with_same_scorer` |
+| R45 | 真实模型跑 batch2 时把数值列（`wait_minutes`、`rework`）当成可分组维度追加，暴露 `dimensions.py` 未排除度量列 | `dimensions._scan` 记录 `PRAGMA table_info` 的数值类型列并跳过，候选维度只剩真正的类别列（`clinic`/`crew`） | `test_numeric_measure_columns_are_not_grouping_dimensions` |
+| R46 | `check_holdout.score` 见到 Level 3 的 `test_dimension` 证据会误判路径不符 | 评分时把 `test_dimension` 视为额外分析、不参与 `tail` 严格序列比较 | 重放第一次运行记录：3/4 从「理解错误」修正为通过 |
+
+**真实模型结果**（deepseek-v4.1-flash，同机同预算）：
+- 首批 7 题回归：**7 / 7**
+- 第二批 4 题：第一次 1/4（暴露 R45）；修后第二次 3/4；第三次 **4 / 4**
+- 输出：`.insightagent/holdout-batch1-20261226.jsonl`、`holdout-batch2-20261226c.jsonl`（本机，未入库）
+
+**边界**：`execution` 列在 holdout 中为 `not_available`（通用分类器需要显式 `expected_value`，holdout 的独立答案由 `score()` 逐项核对，未转成该参数）；两批题都是合成数据、单次运行，不能当真实业务正确率。
+
