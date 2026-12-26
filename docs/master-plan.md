@@ -10,7 +10,7 @@
 
 **Docker 能解决什么**
 
-- 环境一致性：`requires-python = ">=3.15"` 很新，依赖有 `uv.lock`，容器能钉死 Python 和依赖版本，别人 clone 后能复现你的测试和评测数字。
+- 环境一致性：`requires-python = ">=3.12"` 覆盖主流版本，依赖有 `uv.lock`，容器能钉死 Python 和依赖版本，别人 clone 后能复现你的测试和评测数字。
 - 数据与状态隔离：`backend/app/olist/catalog.py` 把数据库放在仓库外的 `.insightagent/`，容器里挂卷即可，不污染宿主目录。
 - 现有沙箱容器（`backend/sandbox/Dockerfile`，负责 `execute_python` 的隔离）是**另一件事**，不要和「把整个应用装进容器」混为一谈。
 
@@ -50,7 +50,7 @@
 | 编号 | 问题 | 代码证据 | 归入阶段 | 验证方式 |
 |---|---|---|---|---|
 | P10 ✅ | 模型调用无重试，一次 502 整轮失败 | `models/client.py` retry 计数为 0 | A | 注入 502 用例：重试后继续 |
-| P11 ✅ | 无 CI、无静态检查，`requires-python >=3.15` | 无 `.github/`，仅 311 个 `unittest` | A | 干净环境一条命令通过 |
+| P11 ✅ | 无 CI、无静态检查，`requires-python >=3.12` | 无 `.github/`，仅 311 个 `unittest` | A | 干净环境一条命令通过 |
 | P12 ✅ | 只能跑本机 WorkBuddy 桥接 | `client.py:60` 硬校验 `127.0.0.1:8790` | A | `LLM_ALLOWED_BASES` 开关 + 容器跑通 |
 | P13 ✅ | 包边界：`olist` 里的 `TABLES` 被当「是不是 Olist」的判据 | 已改为 `catalog.official_olist`（6 处），合成库默认 False | E 已完成 | 第二业务不再靠表名集合判断 |
 | P14 ✅ | 单次运行内上下文只增不减 | `state.messages` 每批 append，仅单条 12,000 字符上限 | C | Token 有上限、长调查可完成 |

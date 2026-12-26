@@ -2,7 +2,7 @@
 name = "insightagent"
 version = "0.1.0"
 description = "可复算的指标分析与任务恢复原型"
-requires-python = ">=3.15"
+requires-python = ">=3.12"
 dependencies = [
     "duckdb",
     "fastapi>=0.168.3",

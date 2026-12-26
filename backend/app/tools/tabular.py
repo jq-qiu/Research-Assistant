@@ -1,5 +1,7 @@
 """读取小型 CSV 快照，固定允许使用的数据范围，精确计算常用统计指标。"""
 
+from __future__ import annotations
+
 import csv
 import hashlib
 import io
