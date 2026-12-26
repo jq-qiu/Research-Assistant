@@ -642,3 +642,12 @@ cd backend
 
 **回归**：`test_semantic_layer` 10 项、`test_rates`/`test_analysis`/`test_adaptive`/`test_rate_memory` 88 项通过。
 
+---
+
+## 第三十三轮迭代（第 3 步 b：L1 第二业务自定义分母探针）
+
+| # | 动作 | 文件 | 验证 |
+|---|---|---|---|
+| L1 | 第二个业务（客服工单）用库里声明的 `populations` 表登记「已关闭工单」自定义分母，跑通从规划到报告的完整链路（`population="closed"`，不修改通用模块） | `evals/support_probe_declared.py` | 运行通过：2025-01→2025-02 复开工单占比 40%→60%，+20.000 个百分点，与手算一致 |
+| 说明 | 自定义分母要求模型在样本 SQL 里写同样的筛选条件（`state='closed'`），程序按 `Population.condition` 独立核对样本数，不一致会拒绝（`validate_sample`）。这是设计如此（分母独立核对），不是缺陷 | — | 探针首次不带筛选被拒「应有 5，实际 6」 |
+
