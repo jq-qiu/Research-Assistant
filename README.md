@@ -6,6 +6,8 @@
 
 [面试导读：5 分钟看懂这个项目](docs/interview-guide.md) · [运行时设计与面试问题](docs/runtime-v1.md) · [第二阶段源码审查](docs/runtime-audit.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
 
+> 第一次看这个仓库？先读 [docs/interview-guide.md](docs/interview-guide.md)（5 分钟导读：定位、架构、端到端例子、怎么验证）。开发过程记录在 [docs/optimization-plan.md](docs/optimization-plan.md)，已知边界在 [docs/limitations.md](docs/limitations.md)。
+
 ## Olist 电商多表分析
 
 选择“Olist 电商多表”，直接问“帮我调查一下为什么 8 月销售额下降了”。按现有记录，2018 年 8 月比 7 月下降 3.38%。但 8 月最后两天的订单全部取消，两个月都只算到 29 日时，销售额反而增长 6.75%。系统会并列展示两个结果，暂停整月归因。再问“为什么 2018 年 6 月销售额下降？”，可以看到系统如何核对品类、买家与地区。[查看调查过程和验收命令](docs/sales-investigation.md)。
@@ -29,8 +31,6 @@
 也可以输入“请验证 2018 年 8 月物流延迟率上升主要来自州构成还是州内延迟率变化”。系统检索业务口径，按两种解释分别核算贡献并给出证据编号。再问“那剔除贡献最大的州后，趋势还成立吗？”会重新查两期剩余订单。换过话题后，可在同一会话输入“沿用之前的物流调查，改成 6 月”。详见[假设验证、可选混合检索和陌生数据库评测](docs/investigation-evaluation.md)。
 
 ## 本地工作台
-
-在仓库根目录运行以下命令，保留终端并打开 [InsightAgent 工作台](http://127.0.0.1:8000/)。
 
 前端是 Vue 3 + Vite 应用，源码在 `frontend/src/`，构建产物输出到 `frontend/dist/`，由同一个 Python 服务提供。仓库已包含构建产物，直接启动即可；修改前端后重新构建一次。
 
@@ -251,7 +251,8 @@ uv run --locked python -X utf8 ../evals/audit_runtime.py
 | [backend/tests](backend/tests) | 后端回归测试 |
 | [backend/app/models](backend/app/models) | 对话、工具调用请求、向量生成和重排序，以及可选的连通性检查 |
 | [backend/app/planner](backend/app/planner) | 解析和校验结构化任务范围 |
-| [backend/app/api](backend/app/api) 和 [frontend](frontend) | 单进程任务管理、实时订阅、任务回放和本地演示页 |
+| [backend/app/api](backend/app/api) | 单进程任务管理、实时订阅、任务回放和静态资源服务 |
+| [frontend](frontend) | Vue 3 + Vite 工作台（`src/` 源码，构建到 `dist/`） |
 | [backend/app](backend/app) 中的其余包 | 已预留 MCP、研究和检索位置 |
 | [examples](examples) 与 [evals](evals) | 合成输入和独立复算，避免将参考答案传给模型 |
 | [skills](skills) | 预留的任务技能目录 |

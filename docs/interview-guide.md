@@ -1,6 +1,6 @@
 # 面试导读：5 分钟看懂 InsightAgent
 
-[仓库首页](../README.md) · [架构图](insightagent-architecture.svg) · [局限清单](limitations.md) · [评测记录](holdout.md)
+[仓库首页](../README.md) · [架构图](insightagent-architecture.svg) · [局限清单](limitations.md) · [评测记录](holdout.md) · [开发记录](optimization-plan.md)
 
 > 这份文档写给第一次打开仓库的人（面试官 / 合作者）。目标：5 分钟内知道**这是什么、解决了什么问题、怎么验证它真的有效**。
 
