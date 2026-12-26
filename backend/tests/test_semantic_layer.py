@@ -211,3 +211,20 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
         # 改 json 里的 definition 会改变 Metric（不是写死在 python）
         self.assertIn("首单", repurchase(30).definition)
 
+    def test_compile_sample_supports_aggregate_dimensions(self):
+        # L7 剩余：fan-out 维度（aggregate）也能走确定性编译路径，不再要求模型手写 SQL。
+        from app.olist.catalog import load_catalog
+        from app.olist.experiments import Sample, compile_sample
+        from app.olist.measurement import measurement_rule
+
+        catalog = load_catalog()
+        spec = Sample(metric="每单商品额超过100雷亚尔的订单占比", direction="up",
+                      periods=["2018-01", "2018-02"], population="all",
+                      axes=["支付类型"], axis_columns=["payment_type"],
+                      hit_definition="每单商品额超过100雷亚尔", sql="")
+        rule = measurement_rule(catalog, spec, "每单商品额超过100雷亚尔的订单占比")
+        sql = compile_sample(spec, catalog, "每单商品额超过100雷亚尔", rule)
+        self.assertIn("dim_0.label AS a", sql)
+        self.assertIn("MAX(", sql)
+        self.assertIn('"payments"."payment_type"', sql)
+

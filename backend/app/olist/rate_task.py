@@ -259,6 +259,22 @@ def probe_target_index(question: str, axes: list[str]) -> Literal["a", "b"] | No
     return None
 
 
+def declared_conflicts(task: RateTask, question: str, stop: str) -> list[str]:
+    """规划器声明与正则读出的约束冲突（只记录，不覆盖；正则读用户原话仍是权威）。
+
+    L2 的语义层迁移中用于审计：让冲突可见，后续再决定哪一方应作为唯一权威。
+    """
+    conflicts = []
+    if task.stop_when != "model" and task.stop_when != stop:
+        conflicts.append(f"stop_when:declared={task.stop_when},regex={stop}")
+    if task.investigation_order not in (None, "free"):
+        regex_order = factor_path(question, list(task.axes), stop, None).order
+        if regex_order != "free" and regex_order != task.investigation_order:
+            conflicts.append(
+                f"investigation_order:declared={task.investigation_order},regex={regex_order}")
+    return conflicts
+
+
 def bind_task(task: RateTask, question: str, catalog: Catalog) -> dict:
     """比较期和解释维度分开保存。未要求解释主要变化时不添加一半的业务判据。"""
     values = task.model_dump(mode="json")
@@ -365,9 +381,11 @@ def rate_planner(catalog: Catalog):
             raise RepairablePlan("missing_alternative") from exc
         if path.order != "free" and len({c.lower() for c in bound["axis_columns"]}) < 2:
             raise RepairablePlan("missing_alternative")
+        conflicts = declared_conflicts(task, question, bound["stop_when"])
         return {"question": question, "mode": "adaptive", "comparison": comparison, "factor_path": asdict(path),
                 "hit_check": rule.describe() if rule else None,
                 "measurement_check": measurement.describe() if measurement else None,
+                **({"declared_conflicts": conflicts} if conflicts else {}),
                 "inputs": {"compare_rate": bound}}
 
     return plan

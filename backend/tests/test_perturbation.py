@@ -126,3 +126,22 @@ class SharedJudgementTests(unittest.TestCase):
         self.assertTrue(sufficient("major_mix", rows, Fraction(6, 20), Fraction(0)))
         self.assertFalse(sufficient("major_within", rows, Fraction(6, 20), Fraction(0)))
 
+class DeclaredConflictTests(unittest.TestCase):
+    def test_conflicts_between_planner_declaration_and_regex_are_recorded(self):
+        # L2 剩余：规划器声明与正则读出不一致时只记录冲突，不覆盖判定。
+        from app.olist.rate_task import RateTask, declared_conflicts
+        task = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"],
+            axes=["买家州", "下单星期"], axis_columns=["customer_state", "customer_id"],
+            hit_definition="取消率", stop_when="major_within",
+            investigation_order="both"))
+        q = "先查买家州，解释不了再查下单星期，找到主要构成因素就停止"
+        conflicts = declared_conflicts(task, q, "major_mix")
+        self.assertTrue(any("stop_when" in c for c in conflicts))
+        self.assertTrue(any("investigation_order" in c for c in conflicts))
+        # 无冲突时返回空
+        clean = RateTask.model_validate(dict(
+            metric="取消率", direction="up", periods=["2018-01", "2018-02"],
+            axes=["州"], axis_columns=["customer_state"], hit_definition="取消率"))
+        self.assertEqual(declared_conflicts(clean, "调查取消率", "model"), [])
+

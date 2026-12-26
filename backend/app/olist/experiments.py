@@ -133,12 +133,18 @@ def compile_sample(spec: Sample, catalog: Catalog, question: str, rule, *, popul
         selects.append(f"(COALESCE({piece},0) {rule.op} {number(rule.value)}) AS hit")
     else:
         raise ToolError("该指标未登记数值门槛或计数口径，不能自动编译样本查询，请补充登记或手写 SQL。")
-    candidates = {c.column.lower(): c for c in dims.candidates(catalog) if c.groupable}
+    candidates = {c.column.lower(): c for c in dims.candidates(catalog)
+                  if c.groupable or c.aggregate}
     for pos, (label, column) in enumerate(zip(spec.axes, spec.axis_columns, strict=True)):
         candidate = candidates.get(column.lower())
         if candidate is None:
-            raise ToolError(f"分组“{label}”的来源字段 {column} 不在可分组候选维度中，不能自动编译。")
-        if candidate.hops:
+            raise ToolError(f"分组“{label}”的来源字段 {column} 不在候选维度中，不能自动编译。")
+        if candidate.aggregate:
+            # fan-out 维度：先按实体取代表值再 join，避免放大样本。
+            sub = candidate.aggregate_sql(base_table, entity, alias)
+            joins.append(f"JOIN {sub} dim_{pos} ON dim_{pos}.entity={qual}{dims.quoted(entity)}")
+            value = f"dim_{pos}.label"
+        elif candidate.hops:
             joins.append(candidate.joins_sql(base_table, alias))
             value = candidate.value_sql()
         else:
@@ -189,7 +195,11 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
                 raise ToolError(f"分组“{label}”必须来自真实字段，不能使用常量占位。"
                                 "若表结构缺少指定的分组字段，请直接澄清缺失字段。")
             if spec.axis_columns and spec.axis_columns[pos].lower() not in fields:
-                raise ToolError(f"分组“{label}”必须使用已确认的字段 {spec.axis_columns[pos]}，请修正分组表达式。")
+                # 编译路径的 aggregate 维度选中 dim_N.label，其来源列在聚合子查询里，
+                # 整个 SQL 的列集合包含 axis_columns 即视为通过。
+                whole = {c.name.lower() for c in tree.find_all(exp.Column)}
+                if spec.axis_columns[pos].lower() not in whole:
+                    raise ToolError(f"分组“{label}”必须使用已确认的字段 {spec.axis_columns[pos]}，请修正分组表达式。")
             if isinstance(column, exp.Column) and re.fullmatch(r"(?:.*_)?id|entity", column.name, re.I):
                 raise ToolError("请选用业务分组，不能直接把身份标识作为维度。")
         # 只检查单一查询的结构。保留 SQLite 原始函数名及日期语义，结尾换行隔开行注释。

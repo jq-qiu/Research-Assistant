@@ -651,3 +651,12 @@ cd backend
 | L1 | 第二个业务（客服工单）用库里声明的 `populations` 表登记「已关闭工单」自定义分母，跑通从规划到报告的完整链路（`population="closed"`，不修改通用模块） | `evals/support_probe_declared.py` | 运行通过：2025-01→2025-02 复开工单占比 40%→60%，+20.000 个百分点，与手算一致 |
 | 说明 | 自定义分母要求模型在样本 SQL 里写同样的筛选条件（`state='closed'`），程序按 `Population.condition` 独立核对样本数，不一致会拒绝（`validate_sample`）。这是设计如此（分母独立核对），不是缺陷 | — | 探针首次不带筛选被拒「应有 5，实际 6」 |
 
+---
+
+## 第三十四轮迭代（第 3 步 c：L2 冲突审计 + L7 编译支持 aggregate 维度）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| L2 剩余 | 规划器声明与正则读出的约束冲突时没有任何记录，无法判断「谁说了算」 | 新增 `rate_task.declared_conflicts(task, question, stop)`：只记录冲突（`stop_when` / `investigation_order`），不覆盖判定（正则读用户原话仍是权威）；`rate_planner` 在 scope 顶层写入 `declared_conflicts`（不进 `inputs`/locked，避免触发 `task_mismatch`） | `test_conflicts_between_planner_declaration_and_regex_are_recorded` |
+| L7 剩余 | `compile_sample` 只接受 `groupable` 维度，B5 的 `aggregate`（fan-out）维度走不了编译路径 | `compile_sample` 支持 `aggregate`：`JOIN (SELECT entity, MAX(attr) label ... GROUP BY entity) dim_N ON dim_N.entity=...`；`sample_sql` 的 `axis_columns` 校验在 `dim_N.label` 情形下改用整条 SQL 的列集合判断 | `test_compile_sample_supports_aggregate_dimensions`；真实 Olist 上「按支付类型分组」编译并执行通过（7269/2952 → 6728/2711） |
+
