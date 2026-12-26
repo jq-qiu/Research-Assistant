@@ -55,3 +55,25 @@ export async function checkWindowReport(page) {
   if (report.includes('贡献')) throw new Error('窗口敏感时仍然交付了归因')
   console.log('整月上涨、共同窗口下降，报告已暂停归因')
 }
+
+// 配合 browser_fixture.py 验证防重入：连续点击与回车不会创建第二个 run。
+export async function checkDuplicateSubmit(page) {
+  const root = 'http://127.0.0.1:18747/'
+  const assert = (ok, message) => { if (!ok) throw new Error(message) }
+  await page.goto(root)
+  await page.waitForFunction(() => document.body.innerText.includes('开始分析'), undefined, { timeout: 15000 })
+  const before = await page.evaluate(async () => (await (await fetch('/api/sessions')).json()).length)
+  await page.fill("textarea[aria-label='分析问题']", '等待取消 七月转化率')
+  await page.click("loc=role:button[name='开始分析']")
+  // 第二次点击发生在同一轮请求返回前；按钮此时应处于禁用态，且 submit 自身也有 busy 锁。
+  await page.evaluate(() => {
+    const button = document.getElementById('start')
+    button.click()
+    button.click()
+  })
+  await page.waitForFunction(() => document.body.innerText.includes('停止分析'), undefined, { timeout: 15000 })
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  const after = await page.evaluate(async () => (await (await fetch('/api/sessions')).json()).length)
+  assert(after === before + 1, '重复点击创建了多余任务：' + before + ' -> ' + after)
+  console.log('重复点击未产生第二个任务', before, '->', after)
+}

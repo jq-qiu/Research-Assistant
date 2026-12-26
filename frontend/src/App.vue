@@ -34,6 +34,7 @@ const selectedId = ref('')
 const timelineEl = ref(null)
 const headerEl = ref(null)
 const drafts = new Map()
+const busy = ref(false)
 
 const home = reactive({
   dataset: '', question: '', intro: '', file: '', dimensions: '',
@@ -319,6 +320,8 @@ function onExampleChange(value) {
 }
 
 async function submit(path, body) {
+  if (busy.value) return
+  busy.value = true
   const version = pageVersion
   setError()
   try {
@@ -354,6 +357,8 @@ async function submit(path, body) {
     toLatest()
   } catch (e) {
     if (version === pageVersion) setError(e.message)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -485,7 +490,7 @@ onBeforeUnmount(() => {
         :dataset="home.dataset" :samples="samples" :question="home.question" :intro="home.intro"
         :file="home.file" :dimensions="home.dimensions" :examples="home.examples"
         :example-value="home.exampleValue" :preview="home.preview" :preview-kind="home.previewKind"
-        :start-disabled="home.startDisabled" :remove-visible="home.removeVisible"
+        :start-disabled="home.startDisabled || busy" :remove-visible="home.removeVisible"
         :question-read-only="home.questionReadOnly"
         @update:dataset="onDataset" @update:question="onQuestionInput" @example="onExampleChange"
         @upload="upload" @remove="removeTable" @submit="submitAsk"
@@ -502,9 +507,9 @@ onBeforeUnmount(() => {
                       @input="autoGrow" @keydown="onKeydown"></textarea>
             <div class="row">
               <small id="status" role="status">{{ statusText }}</small>
-              <button type="button" id="cancel" class="secondary" :hidden="!cancelVisible" @click="cancelRun">停止分析</button>
-              <button type="button" id="retry" class="secondary" :hidden="!retryVisible" @click="retryRun">恢复分析</button>
-              <button type="submit" id="send" :aria-label="sendLabel" :hidden="!writable"><svg><use href="#send-icon"/></svg></button>
+              <button type="button" id="cancel" class="secondary" :hidden="!cancelVisible" :disabled="busy" @click="cancelRun">停止分析</button>
+              <button type="button" id="retry" class="secondary" :hidden="!retryVisible" :disabled="busy" @click="retryRun">恢复分析</button>
+              <button type="submit" id="send" :aria-label="sendLabel" :hidden="!writable" :disabled="busy"><svg><use href="#send-icon"/></svg></button>
             </div>
           </form>
           <p id="readonly" :hidden="!readonlyVisible">{{ readonlyText }}</p>

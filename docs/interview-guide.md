@@ -65,7 +65,7 @@
 ## 5. 怎么验证（可复现）
 
 ```bash
-# 全量离线测试（410 项，不调模型）
+# 全量离线测试（411 项，不调模型）
 cd backend
 .venv/Scripts/python.exe -B -X utf8 -m unittest discover -s tests
 
@@ -80,7 +80,7 @@ python -X utf8 ../evals/check_holdout.py --batch batch1 --out out.jsonl
 
 已记录的真实模型结果（详见 `docs/holdout.md`，样本量小，不作泛化率）：
 - `check_adaptive --arm adaptive`：10 / 10
-- `check_holdout --batch batch1`：7 / 7；`batch2`：4 / 4（复测 3 / 4，模型波动）
+- `check_holdout --batch batch1`：7 / 7；`batch2`（6 题版）：5 / 6（缺字段题模型把已有列当工龄）；4 题版曾 4 / 4（复测 3 / 4）
 - `check_branching`：4 / 4
 
 评测体系：留出集（7 + 6 题，合成库 + 独立期望值）+ 扰动集（`test_perturbation.py`）+ 四列归因（理解 / 执行 / 路径 / 报告）。

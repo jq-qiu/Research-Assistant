@@ -673,3 +673,25 @@ cd backend
 
 `sample_sql` 对 `axis_columns` 的放宽最初用「整条 SQL 的列集合包含该列」判断，导致 `test_fixed_task_cannot_be_overwritten_or_bound_to_the_wrong_column` 回归（错列 `shift` 被放行）。收紧为：只对编译产出的 `dim_N.label` 聚合别名放行，其余仍要求列名直接出现在分组表达式里。全量 410 项通过。
 
+---
+
+## 第三十六轮迭代（前端改为 Vue 3 + Vite，构建产物随仓库提交）
+
+| # | 动作 | 文件 | 验证 |
+|---|---|---|---|
+| 前端框架 | 工作台前端从单文件原生 JS（628 行 `app.js` + `index.html` + `styles.css`）改为 Vue 3 + Vite：`src/App.vue` 管状态与 SSE，`components/` 拆 `Sidebar`/`HomeSection`/`TurnCard`/`SalesComparison`，`lib/` 放 `api`/`describe`/`report`/`labels`；样式迁入 `src/styles.css` | `frontend/package.json`、`vite.config.js`、`src/` | `npm run build` 产出 `dist/assets/index-*.js|css` |
+| 静态资源服务 | `WorkbenchFiles` 改从 `frontend/dist` 提供页面，对入口 HTML 的 `/assets/...` 引用按内容哈希加 `?v=`；未构建时返回 503 并提示构建命令；`server.py` 挂载 `frontend/dist` | `backend/app/api/assets.py`、`server.py` | `test_assets.py` 新增「未构建提示」用例；411 项通过 |
+| 工程化 | `.gitignore` 不再忽略 `dist/`（构建产物随仓库提交，开箱即用）；CI 加 frontend job（`npm ci && npm run build`）；Dockerfile 复制 `frontend/dist`；README 改为先构建再启动 | `.gitignore`、`.github/workflows/ci.yml`、`Dockerfile`、`README.md` | 全量 411 项通过；浏览器回归通过 |
+| 浏览器回归 | `browser_fixture.py` 旧缓存路径改 `/previous.js`；`browser_regression.mjs` 版本脚本断言改为 `/assets/*.js?v=` | `evals/browser_fixture.py`、`browser_regression.mjs` | ego-browser 跑通 `checkWorkbench`（断线续传/刷新/取消/失败/追问）与 `checkWindowReport`（窗口待核实） |
+
+---
+
+## 第三十七轮迭代（文档同步 + 前端防重入 + 真机复测）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| 文档数字过期 | `interview-guide.md` 仍写 410 项；`limitations.md`/`holdout.md` 仍写第二批 4 题；`limitations.md` L4 说 RATIOS 仍是 Python 常量、L7 未提 aggregate | 改为 411 项 / 7+6 题；L4 改为已迁 `semantics.json`；L7 补 `aggregate`；`holdout.md` 补 6 题版结果；补第三十六轮 Vue 改造记录 | 全文 grep 无 410 / 「4 题」残留（历史轮次记录除外） |
+| 前端提交无防重入 | Vue 迁移时丢了原 `app.js` 的 `button.disabled` 守卫，连点会发多个 `POST /api/runs` | `App.vue` 新增 `busy` 锁：`submit()` 入口拦截 + `finally` 释放；四个按钮 `:disabled="busy"` | 浏览器回归新增 `checkDuplicateSubmit`：连点两次 `#start` 后 `/api/sessions` 只多 1 条（0 → 1） |
+| Node 版本未声明 | `package.json` 无 `engines`，Vite 8 实际要求 `^20.19.0 || >=22.12.0` | `engines` 写入 `package.json` | `npm run build` 通过 |
+| 真机复测待跑 | 6 题版 batch2 与 Level 3 缺真机结果 | 桥接恢复后补跑 | batch2 6 题 **5/6**；Level 3 **1/3**（repeated_batch / turn_limit，模型波动，同第三十一轮记录） |
+

@@ -42,7 +42,7 @@
 
 - **已完成**：`backend/app/olist/dimensions.py` 从快照实测低基数分组字段（沿共享键最多两跳，排除主键/`*_id`/月份列/数值度量列），输出 `{column, table, distinct, join, groupable, aggregate}`，并进入 `rate_planner` 的 payload、`adaptive_prompt` 与 investigation 的候选维度清单。
 - **已完成**：指标名/口径描述/维度/因子/是否比率已迁到 `backend/app/olist/semantics.json`，由 `load_semantics()` 加载并校验（引用未声明维度、比率维度缺 effects、名称不一致均报错）；`DIMENSIONS`/`FACTORS`/`MEASURES` 由 JSON 生成。
-- **仍是代码**：`semantics.py` 的 `RATIOS`（五个 Olist 指标的计算 SQL 字符串）与 `repurchase(days)` 这类参数化指标函数仍是 Python 常量/函数，未搬进数据。
+- **已完成**：`RATIOS`（五个 Olist 指标的样本 SQL，含 `basket` / `cutoff` 占位符与 `ratios` 段）已迁到 `semantics.json`，由 `_metric_from_json()` 渲染；`repurchase(days)` 按 `days` 注入参数。`semantics.py` 只剩加载与校验逻辑。
 
 ### L5 核验以对账为主（独立复算已扩到原始明细）
 
@@ -62,15 +62,15 @@
 
 ### L7 模型仍可写 SQL，但已有一条确定性编译路径
 
-- `Sample.sql` 已改为可选：留空时 `experiments.compile_sample()` 按已登记的分母（`Population`）、命中规则（`MeasurementRule` / `CountRule`）和维度列（`dimensions.candidates` 的 `groupable`）确定性生成样本查询，模型不再必须写 SQL。
+- `Sample.sql` 已改为可选：留空时 `experiments.compile_sample()` 按已登记的分母（`Population`）、命中规则（`MeasurementRule` / `CountRule`）和维度列（`dimensions.candidates` 的 `groupable` 或 `aggregate`——后者按实体 `MAX` 聚合后 JOIN，避免 fan-out 放大样本）确定性生成样本查询，模型不再必须写 SQL。
 - **仍存在**：只有登记了 `measurements`（有单位）或 `order_count`（items/payments）且维度可分组时才走编译；其余情况模型仍写 SQL，程序只在事后校验（别名、分组列、集合、hit 范围）。
 - 附带硬约束不变：`reader.py` 每次查询独立子进程、独立连接，临时表不能跨调用复用。
 
 ### L8 评测已扩到第二批 holdout 并输出四列归因，样本量仍小
 
-- **已完成**：`holdout_cases.BATCH2` 两个新库 4 题；`check_holdout.py --batch batch2` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
+- **已完成**：`holdout_cases.BATCH2` 两个新库已扩到 6 题（原 4 题 + 错误前提 / 反向比较）；`check_holdout.py --batch batch2` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
 - **已完成**：`four_axis.classify` 增加 `execution_check` 回调，`check_holdout` 传入基于独立计数的判据，`execution` 列不再恒为 `not_available`（`test_holdout_execution_column_is_decidable`）。
-- 样本量：首批 7 题 + 第二批 4 题、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型复测：首批 7/7、第二批第三次 4/4。文档已写明"不能估算真实业务正确率"。
+- 样本量：首批 7 题 + 第二批 6 题、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型复测：首批 7/7、第二批 4 题版第三次 4/4；6 题版 5/6（缺字段题澄清错误）。文档已写明"不能估算真实业务正确率"。
 
 ### L9 只支持 SQLite，单连接子进程
 
@@ -90,8 +90,8 @@
 | P5 已完成 | 命中条件按原始明细逐单复算，四档区分独立来源 | L5 | — | 中 | `test_registered_detail_audit_makes_hit_check_independent` |
 | P6 已完成（有限） | `test_dimension` 事后追加维度（Level 3） | L6 | — | 中 | 端到端 `compare → test_factor → test_dimension` |
 | P7 部分完成 | `Sample.sql` 留空时确定性编译 | L7 | — | 高但重 | 已登记口径下模型不用写 SQL |
-| P8 部分完成 | 第二批 holdout 4 题 + 四列归因输出 | L8 | — | 中 | 真机 4/4（第三次） |
-| P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 359 项行为不变 |
+| P8 部分完成 | 第二批 holdout 6 题 + 四列归因输出 | L8 | — | 中 | 4 题版真机 4/4；6 题版新增两题离线判分通过 |
+| P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 411 项行为不变 |
 | P1 | 核对等级加四档（passed / failed / not_available / not_applicable） | L5 | 1–2 天 | 中：前端不再把对账当独立复算 | 无独立来源的检查显示为 not_available |
 | P2 | 证据存 `sample_key` / `parent_id` / `dimension_id`，失效按 `sample_key` 判断 | L3 L7 | 2–3 天 | 中：改月份全失效、改维度只失效该分支 | 三条构造用例 |
 | P2 | 用第二个真实业务（客服工单）跑现有机制，记录卡点 | L1 L4 | 1 周 | 中高：卡点才是真实通用化需求 | 不修改通用模块跑通一题，或记录卡住的位置 |
