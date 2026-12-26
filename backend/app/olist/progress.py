@@ -69,6 +69,29 @@ class TaskSpec:
             stop=stop,
         )
 
+    @classmethod
+    def from_goal(cls, scope: dict) -> "TaskSpec":
+        """月度调查（investigation.Goal）的同一视图：两套任务模型共享 TaskSpec。
+
+        月度调查没有两期 periods / factor_path 概念：baseline/target 取 scope 的月份，
+        axes 取 focus，stop_when 由 major 推导；probe 保留。
+        """
+        focus = tuple(scope.get("focus") or ())
+        major = bool(scope.get("major"))
+        return cls(
+            metric=str(scope.get("mode", "")),
+            population=str(scope.get("population", "") or ""),
+            direction=str(scope.get("direction", "") or ""),
+            baseline=str(scope.get("baseline", "") or ""),
+            target=str(scope.get("target", "") or ""),
+            axes=focus,
+            probe_required=bool(scope.get("probe")),
+            probe_target=None,
+            stop_when="major_either" if major else "model",
+            order="free",
+            stop="major_either" if major else "model",
+        )
+
     def path(self) -> FactorPath:
         return FactorPath(self.order, self.stop)
 

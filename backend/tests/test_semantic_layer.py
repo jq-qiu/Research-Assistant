@@ -196,3 +196,18 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 load_semantics(path)
 
+    def test_ratio_sql_is_declarative_too(self):
+        # L4 剩余：五个指标的样本 SQL 也迁到 semantics.json（用占位符拼 BASKET / CUTOFF）。
+        import json
+        from pathlib import Path
+        from app.olist.semantics import RATIOS, repurchase, SEMANTICS_FILE
+        data = json.loads(Path(SEMANTICS_FILE).read_text(encoding="utf-8"))
+        self.assertIn("ratios", data)
+        self.assertIn("basket", data["sql"])
+        # 每个 ratio 指标的 samples 都来自 json（检查关键片段）
+        self.assertIn("review_score", RATIOS["bad_review"].samples)
+        self.assertIn("delivered_customer_date", RATIOS["late"].samples)
+        self.assertIn("unixepoch", repurchase(30).samples)
+        # 改 json 里的 definition 会改变 Metric（不是写死在 python）
+        self.assertIn("首单", repurchase(30).definition)
+

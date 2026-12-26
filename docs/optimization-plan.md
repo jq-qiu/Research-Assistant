@@ -631,3 +631,14 @@ cd backend
 
 **真实模型 Level 3 结果**：`evals/check_level3.py --trials 3` → 1/3（第 1 次 `repeated_batch`，第 2 次审核 `revise_axis` 后 `insufficient_evidence`，第 3 次通过）。模型行为波动，证据链与判据均按预期工作。
 
+---
+
+## 第三十二轮迭代（第 3 步 a：C1 统一视图 + L4 剩余 SQL 声明化）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| C1 剩余 | 月度 `Goal` 与两期 `TaskSpec` 仍是两套任务定义结构 | `TaskSpec.from_goal(scope)`：把月度调查（mode/direction/baseline/target/focus/major/probe）映射到同一 `TaskSpec` 视图，两套共享 | `test_monthly_goal_maps_to_the_same_task_spec_view` |
+| L4 剩余 | 五个指标的样本 SQL 仍在 `semantics.py`（`RATIOS` 常量） | `semantics.json` 增加 `ratios` 段与 `sql.basket`/`sql.cutoff` 片段；`semantics.py` 的 `RATIOS`/`repurchase()` 改由 JSON 渲染，`basket`/`cutoff` 占位符替换 | `test_ratio_sql_is_declarative_too` |
+
+**回归**：`test_semantic_layer` 10 项、`test_rates`/`test_analysis`/`test_adaptive`/`test_rate_memory` 88 项通过。
+

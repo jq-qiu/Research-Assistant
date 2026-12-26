@@ -185,3 +185,21 @@ if __name__ == "__main__":
         self.assertFalse(progress.explicit_stop)
         self.assertIn("test_dimension:order_status", progress.completed)
 
+    def test_monthly_goal_maps_to_the_same_task_spec_view(self):
+        # C1：月度调查（Goal）与两期调查共享 TaskSpec 视图，不再各有一套任务定义结构。
+        from app.olist.progress import TaskSpec
+        goal = {"mode": "late", "direction": "up", "baseline": "2018-07", "target": "2018-08",
+                "focus": ["regions"], "major": True, "probe": True}
+        spec = TaskSpec.from_goal(goal)
+        self.assertEqual(spec.metric, "late")
+        self.assertEqual(spec.direction, "up")
+        self.assertEqual(spec.baseline, "2018-07")
+        self.assertEqual(spec.target, "2018-08")
+        self.assertEqual(spec.axes, ("regions",))
+        self.assertTrue(spec.probe_required)
+        self.assertEqual(spec.path().stop, "major_either")
+        plain = TaskSpec.from_goal({"mode": "decline", "direction": "down",
+                                    "baseline": "2018-07", "target": "2018-08"})
+        self.assertEqual(plain.path().stop, "model")
+        self.assertFalse(plain.probe_required)
+

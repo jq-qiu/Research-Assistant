@@ -95,5 +95,34 @@
       "description": "首笔已签收订单后 N 天内再次下单且签收。days 须填写用户指定的 1 至 365 整数天。",
       "window": true
     }
+  },
+  "sql": {
+    "basket": "CASE WHEN t.items=1 THEN '单件' WHEN t.items>1 THEN '多件' ELSE '件数未知' END",
+    "cutoff": "(SELECT date(MAX(order_purchase_timestamp)) FROM orders WHERE order_status='delivered')"
+  },
+  "ratios": {
+    "bad_review": {
+      "name": "差评订单率",
+      "definition": "按下单月统计有有效评分的已签收订单。每单取最低评分，1 至 2 星计为差评。",
+      "samples": "SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,\n            CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d,\n            {basket} AS basket, r.score<=2 AS hit\n            FROM orders o JOIN (\n                SELECT order_id, MIN(review_score) AS score FROM reviews\n                WHERE review_score BETWEEN 1 AND 5 GROUP BY order_id\n            ) r USING(order_id)\n            LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)\n            WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)\n            AND o.order_status='delivered'"
+    },
+    "retention": {
+      "name": "次月留存率",
+      "definition": "按首次已签收订单的下单月划分买家，紧接的自然月再下单且签收计为留存。按首单的买家州和件数分组。",
+      "condition": "substr(ts,1,7)=strftime('%Y-%m',first_ts,'start of month','+1 month')",
+      "complete": "date(p.month||'-01','+2 months')<={cutoff}"
+    },
+    "repurchase": {
+      "name": "复购率",
+      "definition": "以首次已签收订单的下单月划分买家，首单后 {days} 天内再次下单且签收计为复购。同一时刻的订单不计复购。按首单的买家州和件数分组。",
+      "condition": "unixepoch(ts)>unixepoch(first_ts) AND unixepoch(ts)<=unixepoch(first_ts)+{days}*86400",
+      "complete": "date(p.month||'-01','+1 month','+{days} days')<={cutoff}",
+      "default_days": 90
+    },
+    "late": {
+      "name": "物流延迟率",
+      "definition": "按下单月统计已签收且实际与预计送达日期齐全的订单，实际送达日晚于预计日计为延迟。",
+      "samples": "SELECT substr(o.order_purchase_timestamp,1,7) AS m, COALESCE(c.customer_state,'未知州') AS regions,\n            CAST(strftime('%d',o.order_purchase_timestamp) AS INTEGER) AS d,\n            {basket} AS basket, date(o.order_delivered_customer_date)>date(o.order_estimated_delivery_date) AS hit\n            FROM orders o LEFT JOIN customers c USING(customer_id) LEFT JOIN order_totals t USING(order_id)\n            WHERE substr(o.order_purchase_timestamp,1,7) IN (SELECT month FROM periods)\n            AND o.order_status='delivered' AND date(o.order_delivered_customer_date) IS NOT NULL\n            AND date(o.order_estimated_delivery_date) IS NOT NULL"
+    }
   }
 }
