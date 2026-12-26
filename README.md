@@ -4,7 +4,7 @@
 
 **当前进度** 默认模式对转化率汇总表做任务规划、补查和双层核验。[通用表格分析](#通用表格分析)支持不同表头的 CSV，常用指标由程序计算，自定义分析在沙箱里运行。报告会标明哪些结果未经独立复算。两种模式共用 LangGraph 调度、[断点恢复](#断点恢复)、[会话追问](#会话追问)、[用量统计](#查看模型用量)和[执行追踪](#查看执行耗时)。[本地工作台](#本地工作台)可演示后台执行、实时进度、澄清和证据回放。公开资料研究仍在计划中。
 
-[运行时设计与面试问题](docs/runtime-v1.md) · [第二阶段源码审查](docs/runtime-audit.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
+[面试导读：5 分钟看懂这个项目](docs/interview-guide.md) · [运行时设计与面试问题](docs/runtime-v1.md) · [第二阶段源码审查](docs/runtime-audit.md) · [开发计划](docs/roadmap.md) · [可放大架构图](docs/insightagent-architecture.svg) · [分析模块](backend/app/tools/analysis.py)
 
 ## Olist 电商多表分析
 
