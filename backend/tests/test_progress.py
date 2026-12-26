@@ -172,3 +172,16 @@ class TaskProgressTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_test_dimension_does_not_trigger_explicit_stop(self):
+        # 不变量：stop=model 时，追加维度（test_dimension）即使 sufficient=True 也不得
+        # 让 evaluate 的 explicit_stop 变 True（那会跳过模型直接送审）。
+        dimension = {"name": "test_dimension", "arguments": {"sample_id": 1, "column": "order_status"},
+                     "data": {"sufficient": True,
+                              "rows": [("A", 6, 1, 7, 3), ("B", 4, 1, 3, 1)]}}
+        evidence = [sample(ROWS, probe_required=False), test_factor("a", sufficient=False), dimension]
+        progress = evaluate(spec(probe_required=False, stop="model"), evidence)
+        self.assertTrue(progress.can_finish)
+        self.assertFalse(progress.explicit_stop)
+        self.assertIn("test_dimension:order_status", progress.completed)
+

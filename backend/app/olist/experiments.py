@@ -311,6 +311,8 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
         fact["population"] = {"id": spec.population, "definition": population.definition}
         fact["confirmed"] = matches({"direction": spec.direction}, totals(fact))
         fact["sample_key"] = sample_key(spec)
+        # 编译路径下模型没写 sql，把编译出的样本 SQL 留在证据里供审计（arguments.sql 仍是空串）。
+        fact["sample_sql"] = spec.sql
         fact["probe_required"] = probe_required
         fact["metric"] = spec.metric
         fact["hit_definition"] = spec.hit_definition

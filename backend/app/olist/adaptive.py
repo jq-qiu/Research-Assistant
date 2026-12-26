@@ -112,7 +112,7 @@ def submit_when(scope, evidence):
         test = evidence[last["arguments"]["test_id"]-1]
         sample = evidence[test["arguments"]["sample_id"]-1]
         return sample["data"]["probe_required"] and len(sample["arguments"]["axes"]) == 1
-    if last["name"] != "test_factor":
+    if last["name"] not in {"test_factor", "test_dimension"}:
         return False
     sample = evidence[last["arguments"]["sample_id"]-1]
     if sample["data"]["probe_required"]:

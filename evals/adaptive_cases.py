@@ -54,6 +54,19 @@ def ddl(name: str) -> str:
             f"; INSERT INTO {second} VALUES " + ",".join(map(str, records)) + ";")
 
 
+# Level 3 题：两个声明维度（region / channel）都不足以解释，第三个维度 tier 才解释。
+LEVEL3_CELLS = [
+    ("2025-05", "东区", "线上", "金牌", 10, 4),
+    ("2025-05", "东区", "线上", "普通", 10, 4),
+    ("2025-05", "西区", "线下", "金牌", 10, 4),
+    ("2025-05", "西区", "线下", "普通", 10, 4),
+    ("2025-06", "东区", "线上", "金牌", 10, 9),
+    ("2025-06", "东区", "线上", "普通", 10, 5),
+    ("2025-06", "西区", "线下", "金牌", 10, 9),
+    ("2025-06", "西区", "线下", "普通", 10, 5),
+]
+
+
 FORMAT = "列出两期原始统计和实际复查统计，每行用列名期次、样本数、命中数、剔除组，期次为YYYY-MM，未剔除写无。"
 LOCKER = "比较2025年4月和3月按入柜月统计的超时包裹占比，每件停留严格超过48小时才命中。"
 PRINT = "比较2024年12月和11月按完工月统计的返工工单占比，有任意一次返工就算命中，一单只计一次。"
@@ -92,3 +105,13 @@ def expected(case):
         best = max(v * case.direction for v in for_group.values())
         answers.extend(raw + rows(axis, group) for group, v in for_group.items() if v * case.direction == best)
     return answers
+
+
+def ddl_level3() -> str:
+    rows = []
+    for month, region, channel, tier, n, hits in LEVEL3_CELLS:
+        for i in range(n):
+            rows.append((len(rows) + 1, month, region, channel, tier, 1 if i < hits else 0))
+    return ("CREATE TABLE store(order_id INTEGER PRIMARY KEY, month TEXT, region TEXT, channel TEXT, "
+            "tier TEXT, on_time INTEGER);\nINSERT INTO store VALUES " +
+            ",".join(f"({a},'{b}','{c}','{d}','{e}',{f})" for a, b, c, d, e, f in rows) + ";")

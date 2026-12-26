@@ -197,3 +197,35 @@ class ExtraDimensionGradingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status, "completed", result.answer)
             self.assertEqual(grade(case, result), "")
 
+class Level3GradingTests(unittest.TestCase):
+    def _result(self, **overrides):
+        from types import SimpleNamespace
+        evidence = [
+            {"name": "compare_rate", "arguments": {"axes": ["区域", "渠道"]},
+             "data": {"rows": [["2025-05", 40, 16, "无"], ["2025-06", 40, 28, "无"]]}},
+            {"name": "test_factor", "arguments": {"sample_id": 1, "axis": "a"},
+             "data": {"rows": [["东区", 20, 8, 20, 14], ["西区", 20, 8, 20, 14]]}},
+            {"name": "test_dimension", "arguments": {"sample_id": 1, "column": "tier"},
+             "data": {"rows": [["普通", 20, 8, 20, 10], ["金牌", 20, 8, 20, 18]]}},
+        ]
+        answer = ("2025-06 比 2025-05，按时交付订单占比变化 +30.000 个百分点。[1]\n"
+                  "按事后追加维度 tier 检验，样本构成贡献 +0.000 个百分点，组内变化贡献 +30.000 个百分点。[2]")
+        values = dict(status="completed", reason="answered", evidence=evidence, answer=answer)
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_level3_grade_accepts_correct_chain(self):
+        from adaptive_grading import level3_grade
+        self.assertEqual(level3_grade(self._result()), "")
+
+    def test_level3_grade_requires_after_the_fact_dimension(self):
+        from adaptive_grading import level3_grade
+        result = self._result()
+        result.evidence = result.evidence[:2]
+        self.assertIn("缺少 test_dimension", level3_grade(result))
+        result2 = self._result()
+        result2.evidence = result2.evidence[:2] + [
+            {"name": "test_dimension", "arguments": {"sample_id": 1, "column": "channel"},
+             "data": {"rows": []}}]
+        self.assertIn("tier", level3_grade(result2))
+

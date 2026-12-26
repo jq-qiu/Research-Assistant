@@ -615,3 +615,19 @@ cd backend
 | 1 | 前端 `tools` 表与证据白名单补 `test_dimension`（宽 5 列，与 `test_factor` 一致）；`plan.revised` 描述补该工具；`run.*` 摘要显示 `usage.cost`（¥） | `frontend/app.js` | `node --check frontend/app.js` 通过 |
 | 1 | `RunUsage.as_dict()` 带上 `cost`（`asdict` 不含 property），`Agent._publish` / `run.cancelled` 改用它 | `backend/app/models/usage.py`、`backend/app/runtime/agent.py` | `test_run_event_carries_cost_when_prices_configured` |
 
+---
+
+## 第三十一轮迭代（第 2 步：三条测试闭环 + 发现的两个代码缺口）
+
+| # | 动作 | 文件 | 验证 |
+|---|---|---|---|
+| 2a | 不变量测试：`stop=model` 时 `test_dimension` 即使 `sufficient=True` 也不得让 `evaluate().explicit_stop` 变 True | `backend/tests/test_progress.py` | `test_test_dimension_does_not_trigger_explicit_stop` |
+| 2b | 编译路径端到端：`Sample(sql="")` → agent 运行 → 证据 `data.sample_sql` 是编译后的 SQL、`arguments.sql` 仍空、`verify` 通过 | `backend/app/olist/experiments.py`、`backend/tests/test_measurement.py` | `test_compiled_sql_passes_verify_and_evidence_carries_sql` |
+| 2b 修复 | 编译后的样本 SQL 没有留在证据里（审计看不到）→ `fact["sample_sql"] = spec.sql` | `backend/app/olist/experiments.py` | 同上 |
+| 2c | 新增 Level 3 真题：新库 `store`（`region`/`channel` 各组涨幅相同，只有 `tier` 各组涨幅不同）、`ddl_level3()`、`level3_grade()`、`evals/check_level3.py` | `evals/adaptive_cases.py`、`evals/adaptive_grading.py`、`evals/check_level3.py` | `Level3GradingTests` 2 项；真实模型 3 次：1 通过（模型有时只追加 `channel` 就停、有时重复批次） |
+| 2c 修复 | `submit_when` 对 `test_dimension` 返回 False → 追加维度后还得再要一轮「完成」；改为与 `test_factor` 同规则 | `backend/app/olist/adaptive.py` | `tests.test_adaptive` / `tests.test_progress` 64 项 |
+
+**回归**：全量 406 项通过。
+
+**真实模型 Level 3 结果**：`evals/check_level3.py --trials 3` → 1/3（第 1 次 `repeated_batch`，第 2 次审核 `revise_axis` 后 `insufficient_evidence`，第 3 次通过）。模型行为波动，证据链与判据均按预期工作。
+

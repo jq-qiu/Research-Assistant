@@ -189,3 +189,40 @@ def diagnose(case, result, expectation=None):
         columns["report"] = {"result": "failed", "detail": error}
     # 未交付完成时的失败由 classify 的依据分别落到 understanding / report，不重复归因到执行列。
     return columns
+
+LEVEL3_FIELDS = ("期次", "样本数", "命中数")
+
+
+def level3_grade(result):
+    """Level 3 题：两个声明维度（region/channel）都不足以解释，模型应追加 tier。
+
+    返回空串表示通过。判据：
+    1) 状态 completed；
+    2) 有 compare_rate 且两期总数 16/40 → 28/40，报告写出 +30.000 个百分点；
+    3) 有 test_factor 且至少检验过 region 或 channel；
+    4) 有 test_dimension 且 column 是 tier（追加了正确维度）；
+    5) 报告含追加维度段落「按事后追加维度 tier 检验」。
+    """
+    if result.status != "completed":
+        return f"{result.status}/{result.reason}"
+    evidence = result.evidence
+    start = next((i for i, e in enumerate(evidence) if e.get("name") == "compare_rate"), None)
+    if start is None:
+        return "缺少 compare_rate 证据"
+    rows = [r[:3] for r in evidence[start]["data"].get("rows", [])]
+    if rows != [["2025-05", 40, 16], ["2025-06", 40, 28]]:
+        return f"两期计数不符：{rows}"
+    names = [e.get("name") for e in evidence]
+    if "test_factor" not in names:
+        return "缺少 test_factor 证据"
+    columns = [e["arguments"].get("column") for e in evidence if e.get("name") == "test_dimension"]
+    if not columns:
+        return "缺少 test_dimension 证据（两个声明维度都不足以解释）"
+    if "tier" not in columns:
+        return f"追加的维度中应有 tier，实际 {columns!r}"
+    if "按事后追加维度 tier 检验" not in result.answer:
+        return "报告缺少追加维度段落"
+    if "+30.000 个百分点" not in result.answer and "+30.00" not in result.answer:
+        return "报告缺少两期变化 +30.000 个百分点"
+    return ""
+

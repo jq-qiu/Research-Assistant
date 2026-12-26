@@ -325,3 +325,42 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row[:3] for row in result.evidence[0]["data"]["rows"]],
                          [["2018-07", 1, 1], ["2018-08", 2, 1]])
 
+    async def test_compiled_sql_passes_verify_and_evidence_carries_sql(self):
+        # 2b：编译路径端到端——证据里的 arguments.sql 必须就是编译后的 SQL，
+        # 并且 verify 能通过（不是只在 handler 里静默补了 sql）。
+        from tests.test_olist import APPROVED, SAMPLE, fixture
+        from app.olist.adaptive import adaptive_prompt, adaptive_registry, verify
+        from app.runtime.agent import Agent
+        from tests.test_semantic import request
+        from unittest.mock import AsyncMock
+        import json
+
+        folder = self.folder / "compiled-verify"
+        folder.mkdir()
+        orders = SAMPLE["orders"] + "\nc,x,delivered,2018-08-15,,\nd,x,delivered,2018-08-16,,"
+        items = (SAMPLE["order_items"] + "\nc,1,p,s,1.01,0.10\nd,1,p,s,1.01,0.10\nd,2,p,s,1.01,0.10")
+        catalog = fixture(folder / "data.db", orders=orders, order_items=items)
+        task = dict(metric="多件订单占比", direction="down", periods=["2018-07", "2018-08"],
+                    population="delivered_items", axes=["订单状态"], axis_columns=["order_status"],
+                    hit_definition="商品件数大于1件")
+        question = ("2018年8月比7月，已签收且有商品明细的订单中，多件订单占比下降了吗？"
+                    "商品件数大于1件。按订单状态分组")
+        model = AsyncMock()
+        model.chat.side_effect = [
+            {"content": json.dumps({"decision": "approve", "task": task}, ensure_ascii=False)},
+            request("compare_rate"),
+            {"content": "完成"}, APPROVED,
+        ]
+        agent = Agent(model, adaptive_registry(catalog), adaptive_prompt(catalog))
+        result = await agent.run(question)
+        self.assertEqual(result.status, "completed", result.answer)
+        sample = result.evidence[0]
+        # 编译出的样本 SQL 留在证据里供审计（arguments.sql 是模型给的，仍为空）。
+        self.assertIn("SELECT", sample["data"]["sample_sql"])
+        self.assertIn("COALESCE(", sample["data"]["sample_sql"])
+        self.assertEqual(sample["arguments"]["sql"], "")
+        # verify 对「模型没写 sql、程序已编译」的证据链仍应通过
+        review = verify({"question": question, "inputs": {"compare_rate": sample["arguments"]}},
+                        result.evidence, set())
+        self.assertTrue(review.answer, review.feedback)
+
