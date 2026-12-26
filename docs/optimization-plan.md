@@ -660,3 +660,12 @@ cd backend
 | L2 剩余 | 规划器声明与正则读出的约束冲突时没有任何记录，无法判断「谁说了算」 | 新增 `rate_task.declared_conflicts(task, question, stop)`：只记录冲突（`stop_when` / `investigation_order`），不覆盖判定（正则读用户原话仍是权威）；`rate_planner` 在 scope 顶层写入 `declared_conflicts`（不进 `inputs`/locked，避免触发 `task_mismatch`） | `test_conflicts_between_planner_declaration_and_regex_are_recorded` |
 | L7 剩余 | `compile_sample` 只接受 `groupable` 维度，B5 的 `aggregate`（fan-out）维度走不了编译路径 | `compile_sample` 支持 `aggregate`：`JOIN (SELECT entity, MAX(attr) label ... GROUP BY entity) dim_N ON dim_N.entity=...`；`sample_sql` 的 `axis_columns` 校验在 `dim_N.label` 情形下改用整条 SQL 的列集合判断 | `test_compile_sample_supports_aggregate_dimensions`；真实 Olist 上「按支付类型分组」编译并执行通过（7269/2952 → 6728/2711） |
 
+---
+
+## 第三十五轮迭代（第 3 步 d：L8 第二批 holdout 扩题）
+
+| # | 动作 | 文件 | 验证 |
+|---|---|---|---|
+| L8 | 第二批 holdout 从 4 题扩到 6 题：新增「等候超时-错误前提」（问下降但实际上升，应停止归因）、「返工率-反向比较」（4 月比 3 月） | `evals/holdout_cases.py` | `test_batch2_new_trials_score_offline` 通过；两题用独立期望值离线判分均「通过」 |
+| 阻塞 | 真实模型复测未完成：本机桥接返回 HTTP 429（限流/额度），非代码问题；恢复后执行 `evals/check_holdout.py --batch batch2` | — | `ModelClient.chat` 报 `HTTP 429` |
+

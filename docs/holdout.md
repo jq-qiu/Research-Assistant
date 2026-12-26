@@ -86,3 +86,9 @@
 
 这些都是已暴露题目的回归，不是盲测成绩；样本量仍小（7 + 4 题），不能估算真实业务正确率。
 
+### 第二批扩题（2026-12-26）
+
+`holdout_cases.TRIALS_BATCH2` 从 4 题扩到 6 题：新增「等候超时-错误前提」（问下降但实际上升，应停止归因）与「返工率-反向比较」（4 月比 3 月反向比较）。两题均用现有 `clinic`/`repair` 库与独立计数，评分器复用同一 `score()`，离线用例 `test_batch2_new_trials_score_offline` 通过。
+
+真实模型复测因本机桥接返回 HTTP 429 未完成（不是代码问题）；恢复额度后执行 `evals/check_holdout.py --batch batch2`。
+

@@ -89,3 +89,20 @@ class HoldoutTests(unittest.TestCase):
         self.assertEqual(bad["execution"]["result"], "failed")
         self.assertIn("计算错误", bad["execution"]["detail"])
 
+    def test_batch2_new_trials_score_offline(self):
+        # L8 扩题：新增「错误前提」与「反向比较」两题，离线用独立期望值判分。
+        from holdout_cases import BATCH2
+        by_key = {c.key: c for c in BATCH2["trials"]}
+        self.assertIn("等候超时-错误前提", by_key)
+        self.assertIn("返工率-反向比较", by_key)
+        case = by_key["等候超时-错误前提"]
+        res = SimpleNamespace(status="completed", answer=(
+            "2025-05 比 2025-04，等候超时比变化 +50.000 个百分点。[1]\n"
+            "期次 2025-04 · 样本数 4 · 命中数 2 · 剔除组 无 \n"
+            "期次 2025-05 · 样本数 4 · 命中数 4 · 剔除组 无 \n"
+            "未出现预期的下降，停止追查。"),
+            evidence=[{"name": "compare_rate",
+                       "arguments": {"periods": list(case.periods), "direction": case.direction},
+                       "data": {"rows": [["2025-04", 4, 2], ["2025-05", 4, 4]]}}])
+        self.assertEqual(score(case, res, counts=BATCH2["counts"], groups=BATCH2["groups"]), "通过")
+
