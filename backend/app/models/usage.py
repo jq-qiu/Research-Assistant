@@ -1,7 +1,7 @@
 """只统计服务返回的对话用量。缓存和推理明细已计入输入或输出。"""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,12 @@ class RunUsage:
         if self.prompt_tokens is None or self.prompt_price is None or self.completion_price is None:
             return None
         return (self.prompt_tokens * self.prompt_price + self.completion_tokens * self.completion_price) / 1000
+
+    def as_dict(self) -> dict:
+        """事件/接口里随 usage 一起对外，方便前端显示成本（asdict 不含 property）。"""
+        data = asdict(self)
+        data["cost"] = self.cost
+        return data
 
     @classmethod
     def summarize(cls, records: list[TokenUsage], turns: int, *,

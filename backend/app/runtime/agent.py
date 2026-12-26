@@ -54,7 +54,7 @@ class Agent:
     @staticmethod
     def _publish(state: State, result: RunResult):
         state.emit(f"run.{result.status}", reason=result.reason, answer=result.answer,
-                   turns=result.turns, calls=result.calls, usage=asdict(result.usage))
+                   turns=result.turns, calls=result.calls, usage=result.usage.as_dict())
 
     async def _execute(self, state: State, saver, resume: bool) -> RunResult:
         if not resume:
@@ -118,7 +118,7 @@ class Agent:
         except CheckpointError as exc:
             result = state.result("failed", "checkpoint_error", str(exc))
         except asyncio.CancelledError:
-            state.emit("run.cancelled", usage=asdict(state.usage))
+            state.emit("run.cancelled", usage=state.usage.as_dict())
             raise
         # 会话写入成功后再发布完成事件，避免失败或冲突时误报成功。
         self._publish(state, result)

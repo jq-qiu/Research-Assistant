@@ -316,3 +316,15 @@ class PruneTests(unittest.TestCase):
             check.close()
             self.assertEqual(ids, {"live"})
 
+class UsageCostEventTests(unittest.TestCase):
+    def test_run_event_carries_cost_when_prices_configured(self):
+        # 前端从 run.* 事件的 usage.cost 显示成本；asdict 不含 property，需走 as_dict。
+        from types import SimpleNamespace
+        from app.models.usage import RunUsage, TokenUsage
+        from app.runtime.agent import Agent
+        usage = RunUsage.summarize([TokenUsage(1000, 500, 1500)], 1,
+                                    prompt_price=0.002, completion_price=0.004)
+        data = usage.as_dict()
+        self.assertAlmostEqual(data["cost"], 1000*0.002/1000 + 500*0.004/1000)
+        self.assertEqual(data["prompt_tokens"], 1000)
+

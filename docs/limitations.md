@@ -38,10 +38,11 @@
 - 两套各自有 `schedule`、`remember`、`scope_only`、`recall_mode`、`verify`，在 `agent.py:224-226` 和 `adaptive.py` 分别注册。
 - **影响**：完成判断散在 `submit_when`、`verify`、`FactorPath`、`constraints` 多处，根因是这套分裂，不是"缺一个集中模块"。
 
-### L4 语义层：维度已从数据读，指标定义仍是业务常量（部分完成）
+### L4 语义层：维度与指标声明已从数据读，计算 SQL 仍是函数（部分完成）
 
-- **已完成**：`backend/app/olist/dimensions.py` 从快照实测低基数分组字段（沿共享键最多两跳，排除主键/`*_id`/月份列/数值度量列），输出 `{column, table, distinct, join, groupable}`，并进入 `rate_planner` 的 payload、`adaptive_prompt` 与 investigation 的候选维度清单。
-- **仍是文档/常量**：`semantics.py` 里五个 Olist 指标的 SQL 与中文定义（官方口径）、`DIMENSIONS`/`FACTORS` 映射仍是业务常量；指标级语义定义未搬进数据。
+- **已完成**：`backend/app/olist/dimensions.py` 从快照实测低基数分组字段（沿共享键最多两跳，排除主键/`*_id`/月份列/数值度量列），输出 `{column, table, distinct, join, groupable, aggregate}`，并进入 `rate_planner` 的 payload、`adaptive_prompt` 与 investigation 的候选维度清单。
+- **已完成**：指标名/口径描述/维度/因子/是否比率已迁到 `backend/app/olist/semantics.json`，由 `load_semantics()` 加载并校验（引用未声明维度、比率维度缺 effects、名称不一致均报错）；`DIMENSIONS`/`FACTORS`/`MEASURES` 由 JSON 生成。
+- **仍是代码**：`semantics.py` 的 `RATIOS`（五个 Olist 指标的计算 SQL 字符串）与 `repurchase(days)` 这类参数化指标函数仍是 Python 常量/函数，未搬进数据。
 
 ### L5 核验以对账为主（独立复算已扩到原始明细）
 
@@ -55,8 +56,9 @@
 - 两期比率调查的样本 SQL 仍只预留最多 2 个维度（`RateTask.axes`）。
 - **已完成**：新增 `test_dimension(sample_id, column)` 工具——模型在两个已声明维度都不足以解释时，可从实测候选维度清单中挑一个 `groupable` 字段追加检验，程序按共享键路径自动生成查询。
 - **约束**：只在 `factor_path.order == "free"`、`stop == "model"`、已声明维度都已检验时允许；`verify` / `evaluate` 共用 `walk` 校验。
-- "是否调查够了"仍是 `sufficient()` 的固定阈值（同向且 ≥ 总变化的 50%）。
-- **未覆盖**：Level 3 的结果不进 `adaptive_grading` 的评分断言（评分器只认 a/b 两轴）；报告结构仍以 a/b 为主。
+- "是否调查够了"仍是 `sufficient()` 的固定阈值（同向且 ≥ 总变化的 50%）；`test_dimension` 的 `sufficient` 是展示字段（用通用阈值 `major_either` 算），不参与 `explicit_stop`。
+- **已覆盖**：`adaptive_grading.dimension_patterns()` 按程序同款文案核对追加维度（`test_report_with_after_the_fact_dimension_passes_grader`）；`rate_memory.remember` 记下追加维度，追问不重复检验。
+- **仍未覆盖**：`check_adaptive` / `check_branching` 还没有一条「两个声明维度都不够 → 追加 `test_dimension`」的真实模型题；报告结构仍以 a/b 为主。
 
 ### L7 模型仍可写 SQL，但已有一条确定性编译路径
 
@@ -67,7 +69,7 @@
 ### L8 评测已扩到第二批 holdout 并输出四列归因，样本量仍小
 
 - **已完成**：`holdout_cases.BATCH2` 两个新库 4 题；`check_holdout.py --batch batch2` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
-- **仍存在**：`execution` 列在 holdout 中为 `not_available`（独立答案由 `score()` 逐项核对，未转成通用分类器的 `expected_value`）。
+- **已完成**：`four_axis.classify` 增加 `execution_check` 回调，`check_holdout` 传入基于独立计数的判据，`execution` 列不再恒为 `not_available`（`test_holdout_execution_column_is_decidable`）。
 - 样本量：首批 7 题 + 第二批 4 题、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型复测：首批 7/7、第二批第三次 4/4。文档已写明"不能估算真实业务正确率"。
 
 ### L9 只支持 SQLite，单连接子进程

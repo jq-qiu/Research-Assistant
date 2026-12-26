@@ -597,3 +597,21 @@ cd backend
 
 **仍为已知边界**：P16（沙箱并发与全局并发串行化）保留为声明；P17 已澄清为程序拼接报告。
 
+---
+
+## 第二十九轮迭代（第 0 步：文档与代码对齐）
+
+- **L4**：`semantics.json` 已承载指标/维度/因子声明（C3），L4 的「仍是业务常量」改为「`RATIOS` 的计算 SQL 与 `repurchase(days)` 仍是 Python 函数」。
+- **L6**：`adaptive_grading.dimension_patterns()`（B3）与 `rate_memory.remember`（B2）已覆盖；改为记录「`check_adaptive`/`check_branching` 仍无 Level 3 真题」。
+- **L8**：`execution_check`（B4）使 `execution` 列不再恒 `not_available`。
+
+---
+
+## 第三十轮迭代（第 0/1 步：文档对齐 + 前端补 test_dimension 与成本）
+
+| # | 动作 | 文件 | 验证 |
+|---|---|---|---|
+| 0 | L4/L6/L8 三处过时描述按当前代码更正（`semantics.json` 已声明化、`dimension_patterns` 已覆盖追加维度、`execution_check` 已使 execution 可判） | `docs/limitations.md` | 文档核对 |
+| 1 | 前端 `tools` 表与证据白名单补 `test_dimension`（宽 5 列，与 `test_factor` 一致）；`plan.revised` 描述补该工具；`run.*` 摘要显示 `usage.cost`（¥） | `frontend/app.js` | `node --check frontend/app.js` 通过 |
+| 1 | `RunUsage.as_dict()` 带上 `cost`（`asdict` 不含 property），`Agent._publish` / `run.cancelled` 改用它 | `backend/app/models/usage.py`、`backend/app/runtime/agent.py` | `test_run_event_carries_cost_when_prices_configured` |
+
