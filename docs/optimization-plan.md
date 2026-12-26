@@ -669,3 +669,7 @@ cd backend
 | L8 | 第二批 holdout 从 4 题扩到 6 题：新增「等候超时-错误前提」（问下降但实际上升，应停止归因）、「返工率-反向比较」（4 月比 3 月） | `evals/holdout_cases.py` | `test_batch2_new_trials_score_offline` 通过；两题用独立期望值离线判分均「通过」 |
 | 阻塞 | 真实模型复测未完成：本机桥接返回 HTTP 429（限流/额度），非代码问题；恢复后执行 `evals/check_holdout.py --batch batch2` | — | `ModelClient.chat` 报 `HTTP 429` |
 
+### 回归修复（L7 aggregate 校验放宽过头）
+
+`sample_sql` 对 `axis_columns` 的放宽最初用「整条 SQL 的列集合包含该列」判断，导致 `test_fixed_task_cannot_be_overwritten_or_bound_to_the_wrong_column` 回归（错列 `shift` 被放行）。收紧为：只对编译产出的 `dim_N.label` 聚合别名放行，其余仍要求列名直接出现在分组表达式里。全量 410 项通过。
+

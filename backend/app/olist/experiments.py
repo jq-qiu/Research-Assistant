@@ -195,10 +195,12 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
                 raise ToolError(f"分组“{label}”必须来自真实字段，不能使用常量占位。"
                                 "若表结构缺少指定的分组字段，请直接澄清缺失字段。")
             if spec.axis_columns and spec.axis_columns[pos].lower() not in fields:
-                # 编译路径的 aggregate 维度选中 dim_N.label，其来源列在聚合子查询里，
-                # 整个 SQL 的列集合包含 axis_columns 即视为通过。
+                # 编译路径的 aggregate 维度选中 dim_N.label（label 来自聚合子查询），
+                # 只对这类聚合别名放行；其余列名仍必须直接出现在分组表达式里。
+                aggregate_alias = (isinstance(column, exp.Column) and column.name.lower() == "label"
+                                   and re.fullmatch(r"dim_\d+", column.table.lower() if column.table else ""))
                 whole = {c.name.lower() for c in tree.find_all(exp.Column)}
-                if spec.axis_columns[pos].lower() not in whole:
+                if not (aggregate_alias and spec.axis_columns[pos].lower() in whole):
                     raise ToolError(f"分组“{label}”必须使用已确认的字段 {spec.axis_columns[pos]}，请修正分组表达式。")
             if isinstance(column, exp.Column) and re.fullmatch(r"(?:.*_)?id|entity", column.name, re.I):
                 raise ToolError("请选用业务分组，不能直接把身份标识作为维度。")
