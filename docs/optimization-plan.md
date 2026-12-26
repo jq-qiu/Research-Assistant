@@ -24,7 +24,7 @@ cd backend
 
 ---
 
-## P0-1 · 更正：`sufficient()` 没有双重职责（2026-04 复核后撤销）
+## P0-1 · 更正：`sufficient()` 没有双重职责（2026-12 复核后撤销）
 
 **原判断有误，已撤销。** 原以为「`major_within` 时 mix 贡献 60% 会提前停止」——实际不会：`FactorPath.criterion()` 在 `stop` 为固定判据时返回固定规则，`sufficient()` 的 `effects` 映射只取对应效果，所以 `major_within` 下 mix 60% 判定为 `False`（继续调查）。
 

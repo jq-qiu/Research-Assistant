@@ -1,8 +1,8 @@
 # InsightAgent 第二阶段源码审查
 
-[开发计划](roadmap.md) · [离线重放脚本](../evals/audit_runtime.py) · 审查基线 `4a530e6`
+[开发计划](roadmap.md) · [离线重放脚本](../evals/audit_runtime.py) · 审查基线 `b13b2b8`
 
-> 下文保留 `4a530e6` 的审查记录和当时的行号。后续修复已覆盖 A1–B4，当前运行方式见 [README](../README.md#断点恢复)。查看旧实现可执行 `git show 4a530e6:backend/app/runtime/loop.py`。离线重放固定规划回复，真实意图理解由[桥接验收](../evals/check_agent.py)另外检查。
+> 下文保留 `b13b2b8` 的审查记录和当时的行号。后续修复已覆盖 A1–B4，当前运行方式见 [README](../README.md#断点恢复)。查看旧实现可执行 `git show b13b2b8:backend/app/runtime/loop.py`。离线重放固定规划回复，真实意图理解由[桥接验收](../evals/check_agent.py)另外检查。
 >
 > 新版 B1 在规划后查询两期总体，补查后直接复审。默认 8 轮可以交付，7 轮按预算停止。B3 使用可以还原月份的长问答。B4 提交前取消不写库，写入开始后按实际结果发布终态。
 
