@@ -78,23 +78,31 @@ function onFile(event) {
     <div class="panel scroll">
       <table v-if="preview" id="preview" :class="{ dictionary: previewKind === 'dictionary' }" aria-label="数据预览和列统计">
         <template v-if="previewKind === 'dictionary'">
-          <tr><th v-for="(cell, i) in preview.columns" :key="i">{{ cell }}</th></tr>
-          <tr v-for="(row, r) in preview.rows" :key="r">
-            <td v-for="(cell, c) in row" :key="c">{{ cell }}</td>
-          </tr>
+          <thead>
+            <tr><th v-for="(cell, i) in preview.columns" :key="i">{{ cell }}</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, r) in preview.rows" :key="r">
+              <td v-for="(cell, c) in row" :key="c">{{ cell }}</td>
+            </tr>
+          </tbody>
         </template>
         <template v-else>
-          <tr>
-            <th>#</th>
-            <th v-for="(cell, i) in preview.columns" :key="i">
-              {{ cell.value }}
-              <small :class="{ missing: cell.missing }">{{ cell.badge }}</small>
-            </th>
-          </tr>
-          <tr v-for="(row, r) in preview.rows" :key="r">
-            <td>{{ r + 1 }}</td>
-            <td v-for="(cell, c) in row" :key="c" :class="{ num: cell.numeric }">{{ cell.value }}</td>
-          </tr>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th v-for="(cell, i) in preview.columns" :key="i">
+                {{ cell.value }}
+                <small :class="{ missing: cell.missing }">{{ cell.badge }}</small>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, r) in preview.rows" :key="r">
+              <td>{{ r + 1 }}</td>
+              <td v-for="(cell, c) in row" :key="c" :class="{ num: cell.numeric }">{{ cell.value }}</td>
+            </tr>
+          </tbody>
         </template>
       </table>
     </div>

@@ -695,3 +695,16 @@ cd backend
 | Node 版本未声明 | `package.json` 无 `engines`，Vite 8 实际要求 `^20.19.0 || >=22.12.0` | `engines` 写入 `package.json` | `npm run build` 通过 |
 | 真机复测待跑 | 6 题版 batch2 与 Level 3 缺真机结果 | 桥接恢复后补跑 | batch2 6 题 **5/6**；Level 3 **1/3**（repeated_batch / turn_limit，模型波动，同第三十一轮记录） |
 
+---
+
+## 第三十八轮迭代（前端单元测试 + 模板 HTML 合规 + 收尾）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| 前端无单元测试 | 只有 `browser_regression.mjs` 两条端到端；纯函数与组件交互没有回归保护 | 引入 Vitest + happy-dom（不引 `@vue/test-utils`，避免其 dev 依赖链的 moderate 漏洞），新增 `src/lib/report.test.js`、`src/lib/describe.test.js`、`src/components/TurnCard.test.js`、`src/components/HomeSection.test.js`；`package.json` 加 `test` 脚本；CI frontend job 跑 `npm test` | `npm test` 19 项通过；`npm audit` 0 漏洞 |
+| 模板 HTML 不合规 | `TurnCard`/`HomeSection` 的 `<table>` 直接放 `<tr>`，Vue 编译告警（hydration 风险） | 加 `<thead>` / `<tbody>` | `npm test` 无 Vue 警告；三条浏览器回归通过 |
+| 残留文件 | `frontend/.gitkeep` 在 `src/` 已非空后仍保留 | 删除 | `git status` 干净 |
+| 真实模型复测待跑 | 6 题版 batch2 与 Level 3 缺真机结果 | 桥接恢复后补跑 | batch2 6 题 **5/6**；Level 3 **1/3**（模型波动，同前次记录） |
+| 文档数字过期 | `interview-guide.md` 仍写 410 项；`limitations.md`/`holdout.md` 仍写第二批 4 题；`limitations.md` L4 说 RATIOS 仍是 Python 常量、L7 未提 aggregate | 改为 411 项 / 7+6 题；L4 改为已迁 `semantics.json`；L7 补 `aggregate`；`holdout.md` 补 6 题版结果 | 全文 grep 无过期数字（历史轮次记录除外） |
+| 前端提交无防重入 | Vue 迁移时丢了原 `app.js` 的 `button.disabled` 守卫 | `App.vue` 新增 `busy` 锁；四个按钮 `:disabled="busy"` | 浏览器回归 `checkDuplicateSubmit`：连点只多 1 条会话（0 → 1） |
+

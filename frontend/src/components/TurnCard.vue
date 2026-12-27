@@ -70,12 +70,16 @@ function raw(fact) {
             <summary>证据 {{ fact.id }} · {{ fact.summary }}</summary>
             <div v-if="fact.table" class="scroll">
               <table :aria-label="'证据 ' + fact.id + ' 的计算结果'">
-                <tr>
-                  <th v-for="(cell, i) in fact.data.columns.slice(0, fact.wide ? 5 : 4)" :key="i">{{ cell }}</th>
-                </tr>
-                <tr v-for="(row, r) in fact.data.rows" :key="r">
-                  <td v-for="(cell, c) in row.slice(0, fact.wide ? 5 : 4)" :key="c">{{ cell }}</td>
-                </tr>
+                <thead>
+                  <tr>
+                    <th v-for="(cell, i) in fact.data.columns.slice(0, fact.wide ? 5 : 4)" :key="i">{{ cell }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, r) in fact.data.rows" :key="r">
+                    <td v-for="(cell, c) in row.slice(0, fact.wide ? 5 : 4)" :key="c">{{ cell }}</td>
+                  </tr>
+                </tbody>
               </table>
             </div>
             <details v-if="fact.data.sql">

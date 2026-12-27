@@ -69,7 +69,13 @@
 cd backend
 .venv/Scripts/python.exe -B -X utf8 -m unittest discover -s tests
 
+# 前端单元测试（19 项，Vitest + happy-dom）
+cd ../frontend
+npm ci
+npm test
+
 # 离线端到端（真实 SQLite + 脚本模型）
+cd ../backend
 python -X utf8 ../evals/check_general.py
 python -X utf8 ../evals/support_probe.py
 
