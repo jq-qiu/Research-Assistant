@@ -19,7 +19,7 @@
 - `population.py:36` 的 `monthly_population()` 自动登记业务范围的条件是：库中**唯一**一张同时具备**唯一单列主键**和**唯一月份列**（`month` 或以 `_month` 结尾）的表。
 - **已完成的探针**：`evals/support_probe.py` 用客服工单表（`ticket_id` 主键、`month` 月份、`team`/`first_response_minutes`/`reopened`）跑通完整链路：规划 → compare_rate → test_factor → probe_driver → 核验 → 报告，**未修改任何通用模块**，结果与手算一致（50% → 16.667%，剔除 B 后 50% → 25%）。
 - **仍存在的卡点**：
-  - 自动登记只覆盖整表范围（`all`）；像“已关闭工单”“排除内部工单”这类分母必须手写 `Population`，接口仍未被第二业务验证。
+  - 自动登记只覆盖整表范围（`all`）；像“已关闭工单”这类分母已由库内 `populations` 表声明验证（`evals/support_probe_declared.py`，第三十三轮），但声明表要求模型在样本 SQL 里写同样的筛选条件，程序按 `Population.condition` 独立核对；「排除内部工单」这类否定式分母仍需手写。
   - `probe_target_index` / `requires_probe` / `stopping_rule` 依赖中文维度名和中文句式；新业务换一套说法（如“处理组”“SLA 超时”）时识别可能失效。
   - `hit_condition` 对 `first_response_minutes > 120` 能识别，但未登记 `measurements` 时不会做单位换算或逐单复算（`not_available`）。
 - **影响**：对外说"支持不同业务"时，要限定在「单表、单主键、单月份列、整表范围」这个前提。
@@ -94,7 +94,7 @@
 | P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 411 项行为不变 |
 | P1 | 核对等级加四档（passed / failed / not_available / not_applicable） | L5 | 1–2 天 | 中：前端不再把对账当独立复算 | 无独立来源的检查显示为 not_available |
 | P2 | 证据存 `sample_key` / `parent_id` / `dimension_id`，失效按 `sample_key` 判断 | L3 L7 | 2–3 天 | 中：改月份全失效、改维度只失效该分支 | 三条构造用例 |
-| P2 | 用第二个真实业务（客服工单）跑现有机制，记录卡点 | L1 L4 | 1 周 | 中高：卡点才是真实通用化需求 | 不修改通用模块跑通一题，或记录卡住的位置 |
+| P2 部分完成 | 用第二个真实业务（客服工单）跑现有机制，记录卡点 | L1 L4 | — | 中高：卡点才是真实通用化需求 | `support_probe`（整表）与 `support_probe_declared`（库内 `populations` 声明自定义分母）均不修改通用模块跑通 |
 | P2 | 用新 holdout 题补四列归因与轨迹匹配评测 | L8 | 3–5 天 | 中：可对外报数字 | 同题两条合法顺序都判通过 |
 | P3 | `SampleSpec → Query Compiler` | L7 | 2 周以上 | 高但重 | 模型不再输出 SQL，仍能通过现有评测 |
 | P3 | 多方言适配 | L9 | — | 低：先不做 | — |

@@ -222,7 +222,12 @@ uv run --locked python -X utf8 -m app --session 经营分析 --csv ../examples/s
 从仓库根目录开始。项目使用 Python 3.12+ 和 uv，依赖由 `uv.lock` 锁定。首次同步可能需要联网下载依赖。以下用例不需要模型密钥。
 
 ```powershell
-Set-Location backend
+Set-Location frontend
+npm ci
+npm test
+npm run build
+
+Set-Location ../backend
 uv sync --locked
 uv run --locked python -X utf8 -m unittest discover -s tests -v
 uv run --locked python -X utf8 ../evals/check_general.py

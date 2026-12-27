@@ -69,7 +69,7 @@
 cd backend
 .venv/Scripts/python.exe -B -X utf8 -m unittest discover -s tests
 
-# 前端单元测试（19 项，Vitest + happy-dom）
+# 前端单元测试（23 项，Vitest + happy-dom）
 cd ../frontend
 npm ci
 npm test

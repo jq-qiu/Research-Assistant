@@ -704,7 +704,16 @@ cd backend
 | 前端无单元测试 | 只有 `browser_regression.mjs` 两条端到端；纯函数与组件交互没有回归保护 | 引入 Vitest + happy-dom（不引 `@vue/test-utils`，避免其 dev 依赖链的 moderate 漏洞），新增 `src/lib/report.test.js`、`src/lib/describe.test.js`、`src/components/TurnCard.test.js`、`src/components/HomeSection.test.js`；`package.json` 加 `test` 脚本；CI frontend job 跑 `npm test` | `npm test` 19 项通过；`npm audit` 0 漏洞 |
 | 模板 HTML 不合规 | `TurnCard`/`HomeSection` 的 `<table>` 直接放 `<tr>`，Vue 编译告警（hydration 风险） | 加 `<thead>` / `<tbody>` | `npm test` 无 Vue 警告；三条浏览器回归通过 |
 | 残留文件 | `frontend/.gitkeep` 在 `src/` 已非空后仍保留 | 删除 | `git status` 干净 |
-| 真实模型复测待跑 | 6 题版 batch2 与 Level 3 缺真机结果 | 桥接恢复后补跑 | batch2 6 题 **5/6**；Level 3 **1/3**（模型波动，同前次记录） |
-| 文档数字过期 | `interview-guide.md` 仍写 410 项；`limitations.md`/`holdout.md` 仍写第二批 4 题；`limitations.md` L4 说 RATIOS 仍是 Python 常量、L7 未提 aggregate | 改为 411 项 / 7+6 题；L4 改为已迁 `semantics.json`；L7 补 `aggregate`；`holdout.md` 补 6 题版结果 | 全文 grep 无过期数字（历史轮次记录除外） |
-| 前端提交无防重入 | Vue 迁移时丢了原 `app.js` 的 `button.disabled` 守卫 | `App.vue` 新增 `busy` 锁；四个按钮 `:disabled="busy"` | 浏览器回归 `checkDuplicateSubmit`：连点只多 1 条会话（0 → 1） |
+
+---
+
+## 第三十九轮迭代（复查遗留：L1 描述、清理死参数、Sidebar 测试、README 验证命令）
+
+| # | 发现的问题 | 修复 | 验证 |
+|---|---|---|---|
+| L1 描述过期 | `limitations.md` 仍写「自定义分母接口未被第二业务验证」；优先级表 P2 仍把第二业务探针列为待做 | L1 改为已由 `support_probe_declared` 验证（`populations` 声明表 + 程序按 `Population.condition` 核对），仅「排除内部工单」这类否定式分母仍需手写；P2 标为部分完成 | 文档与第三十三轮记录一致 |
+| 死参数 | `report.js` 的 `buildReport(status, data, copyLabel)` 第三个参数从未被使用与传入 | 删除 `copyLabel` | `npm test` 仍 23 项通过 |
+| 组件覆盖缺口 | `Sidebar.vue` 没有单元测试（最近会话渲染、`aria-current`、新建会话、折叠 toggle） | 新增 `src/components/Sidebar.test.js` 4 项 | `npm test` 23 项通过 |
+| README 缺前端验证 | 「在本地验证」只列后端命令，未提 `npm test` / `npm run build` | 补前端三行命令 | 与 `docs/interview-guide.md` 一致 |
+| 重复行 | 第三十八轮表格末尾残留 3 行与第三十七轮重复的旧行 | 删除 | 第三十八轮只剩本轮实际 3 项 |
 

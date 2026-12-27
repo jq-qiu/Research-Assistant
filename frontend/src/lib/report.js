@@ -7,7 +7,7 @@ const hints = {
 }
 
 // 报告结构完全由后端返回的事件决定：所有文案都来自接口，不在前端拼结论。
-export function buildReport(status, data, copyLabel) {
+export function buildReport(status, data) {
   const completed = status === 'completed'
   const answer = (data.answer || hints[status] || '') +
     (data.reason === 'model_error' ? ' 请检查模型服务和登录状态，恢复后可从检查点继续。' : '')
@@ -37,7 +37,7 @@ export function buildReport(status, data, copyLabel) {
       { title: '分析限制', text: limit },
     ]
   }
-  return { status, completed, title, answer, scope, sample, evidence, sections, copyLabel }
+  return { status, completed, title, answer, scope, sample, evidence, sections }
 }
 
 // 把「……见 [2]。」拆成普通文本与可点击引用。引用只指向本轮证据，避免不同轮次同号串在一起。
