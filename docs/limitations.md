@@ -84,7 +84,7 @@
 | 优先级 | 动作 | 对应局限 | 改动量 | 收益 | 验收 |
 |---|---|---|---|---|---|
 | 已撤销 | ~~`sufficient()` 双重职责~~：复核后不成立，`criterion()` 已按停止规则选 effect | — | — | — | `major_within` + mix 60% 实测返回 False（继续调查） |
-| P0 | 结构化复查目标：`RateTask` 加 `probe_target`，`Probe` 与 `verify` 校验剔除维度 | L5 | 1–2 天 | 高：关掉真实漏洞 | 用户要买家州、Agent 复查星期 → 拒绝 |
+| P0 已完成 | 结构化复查目标：`RateTask` 加 `probe_target`，`Probe` 与 `verify` 校验剔除维度 | L5 | — | 高：关掉真实漏洞 | `test_wrong_probe_target_is_rejected`、`test_probe_target_beyond_remaining_axes_is_cleared` |
 | P1 部分完成 | 把中文正则约束换成语义绑定：`probe_required` / `choice` / `stop_when` / `investigation_order` / `probe_target` 已由规划器字段声明，正则退为兜底 | L2 | — | 高 | `test_planner_declared_*` |
 | P4 部分完成 | 候选维度从快照实测（`dimensions.py`） | L4 | — | 中 | 新库也能列出可分组维度 |
 | P5 已完成 | 命中条件按原始明细逐单复算，四档区分独立来源 | L5 | — | 中 | `test_registered_detail_audit_makes_hit_check_independent` |

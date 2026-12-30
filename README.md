@@ -1,5 +1,7 @@
 # InsightAgent · 自主数据分析与深度研究
 
+[![ci](https://github.com/jq-qiu/Research-Assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/jq-qiu/Research-Assistant/actions/workflows/ci.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![release](https://img.shields.io/github/v/release/jq-qiu/Research-Assistant?color=blue)](https://github.com/jq-qiu/Research-Assistant/releases)
+
 为什么新老访客的转化率都提高了，整体转化率却从 8.4% 降到 4.6%？InsightAgent 读取本地汇总表，让对话模型按需选择分析工具。工具用 DuckDB 计算指标，模型根据返回结果继续调查或给出回答。
 
 **当前进度** 默认模式对转化率汇总表做任务规划、补查和双层核验。[通用表格分析](#通用表格分析)支持不同表头的 CSV，常用指标由程序计算，自定义分析在沙箱里运行。报告会标明哪些结果未经独立复算。两种模式共用 LangGraph 调度、[断点恢复](#断点恢复)、[会话追问](#会话追问)、[用量统计](#查看模型用量)和[执行追踪](#查看执行耗时)。[本地工作台](#本地工作台)可演示后台执行、实时进度、澄清和证据回放。公开资料研究仍在计划中。
