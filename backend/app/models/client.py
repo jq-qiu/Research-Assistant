@@ -51,16 +51,18 @@ class ModelClient:
     def chat_model(self) -> str:
         return self._get("LLM_MODEL")
 
+    def review_model(self) -> str | None:
+        """审查阶段可选的独立模型：配置 LLM_REVIEW_MODEL 时生效，未配置返回 None。"""
+        value = os.environ.get("LLM_REVIEW_MODEL") or self._env.get("LLM_REVIEW_MODEL")
+        return value.strip() if value and value.strip() else None
+
     def model_for(self, stage: str) -> str:
         """审查阶段可用独立模型：配置 LLM_REVIEW_MODEL 时生效，否则沿用 LLM_MODEL。"""
-        if stage == "verifier":
-            value = os.environ.get("LLM_REVIEW_MODEL") or self._env.get("LLM_REVIEW_MODEL")
-            if value and value.strip():
-                return value.strip()
-        return self.chat_model
+        override = self.review_model() if stage == "verifier" else None
+        return override or self.chat_model
 
     def for_stage(self, stage: str) -> "StageModel":
-        return StageModel(self, self.model_for(stage))
+        return StageModel(self, stage)
 
     def _bridge_token(self) -> str:
         try:
@@ -211,17 +213,25 @@ class ModelClient:
 
 
 class StageModel:
-    """按阶段绑定模型名的轻量视图，接口与 ModelClient.chat 一致，供 request_turn 直接调用。"""
+    """按阶段绑定的轻量视图，接口与 ModelClient.chat 一致，供 request_turn 直接调用。
 
-    def __init__(self, client: ModelClient, model: str):
+    只在审查阶段且配置了 LLM_REVIEW_MODEL 时才传 model，其余情况与直接用 client 完全一致。
+    """
+
+    def __init__(self, client: ModelClient, stage: str):
         self._client = client
-        self._model = model
+        self._stage = stage
 
     async def chat(
         self, messages: list[dict], *, tools: list[dict] | None = None,
         max_tokens: int | None = None, on_usage: UsageSink | None = None, json_output: bool = False,
     ) -> dict:
+        override = self._client.review_model() if self._stage == "verifier" else None
+        if override is None:
+            return await self._client.chat(
+                messages, tools=tools, max_tokens=max_tokens, on_usage=on_usage, json_output=json_output,
+            )
         return await self._client.chat(
             messages, tools=tools, max_tokens=max_tokens, on_usage=on_usage,
-            json_output=json_output, model=self._model,
+            json_output=json_output, model=override,
         )
