@@ -29,7 +29,7 @@
 
 ## 事件和停止条件
 
-`await agent.run(question, on_event=callback)` 返回含运行 ID、回答、终态、轮次、调用次数和成功计算证据的 `RunResult`。`async for event in agent.stream(question)` 可异步消费同一执行过程，提前停止消费时用 `aclose()` 关闭事件流。命令行的 `--jsonl` 按行输出事件，粒度为轮次和工具调用，不逐字输出模型内容。
+`await agent.run(question, on_event=callback)` 返回含运行 ID、回答、终态、轮次、调用次数和成功计算证据的 `RunResult`。`async for event in agent.stream(question)` 可异步消费同一执行过程，提前停止消费时用 `aclose()` 关闭事件流。命令行的 `--jsonl` 按行输出同一事件流，包含按时间片合并后的 `model.delta` 增量；增量为合并块而不是逐 token 落库，但保留生成顺序。
 
 | 终态事件 | 退出码 | 含义 |
 |---|---:|---|

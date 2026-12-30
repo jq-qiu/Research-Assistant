@@ -66,11 +66,13 @@
 - **仍存在**：只有登记了 `measurements`（有单位）或 `order_count`（items/payments）且维度可分组时才走编译；其余情况模型仍写 SQL，程序只在事后校验（别名、分组列、集合、hit 范围）。
 - 附带硬约束不变：`reader.py` 每次查询独立子进程、独立连接，临时表不能跨调用复用。
 
-### L8 评测已扩到第二批 holdout 并输出四列归因，样本量仍小
+### L8 评测已扩到第三批 holdout（31 题）并输出四列归因，样本量仍小
 
-- **已完成**：`holdout_cases.BATCH2` 两个新库已扩到 6 题（原 4 题 + 错误前提 / 反向比较）；`check_holdout.py --batch batch2` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
+- **已完成**：`holdout_cases.BATCH2` 两个新库扩到 6 题；`holdout_cases_batch3.py` 再新增 `canteen / parcel / library` 三个合成库各 6 题（反向比较、同比、环比、错误前提、反向期间、缺字段），共 18 题，`check_holdout.py --batch batch3` 复用同一评分器与四列归因。
+- **已完成**：`check_holdout.py --batch batch2/batch3` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
 - **已完成**：`four_axis.classify` 增加 `execution_check` 回调，`check_holdout` 传入基于独立计数的判据，`execution` 列不再恒为 `not_available`（`test_holdout_execution_column_is_decidable`）。
-- 样本量：首批 7 题 + 第二批 6 题、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型复测：首批 7/7、第二批 4 题版第三次 4/4；6 题版 5/6（缺字段题澄清错误）。文档已写明"不能估算真实业务正确率"。
+- 样本量：首批 7 题 + 第二批 6 题 + 第三批 18 题（合计 31 题）、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型结果：首批 7/7；第二批 4 题版第三次 4/4，6 题版 5/6（缺字段题澄清错误）；第三批生成后首次运行 14/18（餐厅 6/6、包裹 6/6、借阅 2/6；借阅 4 题因模型把「窗口」当成时间窗口返回空 `axes`，违反 `RateTask` 至少 1 项的约束，判 `invalid_plan` 执行失败，详见 [holdout.md](holdout.md)）。文档已写明不是盲测、不能估算真实业务正确率。
+- **仍未覆盖**：31 题都是小规模合成库，没有真实业务库上的盲测；第三批题目在首次结果揭晓后已转为回归集，不能重复计入盲测成绩。
 
 ### L9 只支持 SQLite，单连接子进程
 
@@ -91,7 +93,7 @@
 | P6 已完成（有限） | `test_dimension` 事后追加维度（Level 3） | L6 | — | 中 | 端到端 `compare → test_factor → test_dimension` |
 | P7 部分完成 | `Sample.sql` 留空时确定性编译 | L7 | — | 高但重 | 已登记口径下模型不用写 SQL |
 | P8 部分完成 | 第二批 holdout 6 题 + 四列归因输出 | L8 | — | 中 | 4 题版真机 4/4；6 题版新增两题离线判分通过 |
-| P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 411 项行为不变 |
+| P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 420 项行为不变 |
 | P1 | 核对等级加四档（passed / failed / not_available / not_applicable） | L5 | 1–2 天 | 中：前端不再把对账当独立复算 | 无独立来源的检查显示为 not_available |
 | P2 | 证据存 `sample_key` / `parent_id` / `dimension_id`，失效按 `sample_key` 判断 | L3 L7 | 2–3 天 | 中：改月份全失效、改维度只失效该分支 | 三条构造用例 |
 | P2 部分完成 | 用第二个真实业务（客服工单）跑现有机制，记录卡点 | L1 L4 | — | 中高：卡点才是真实通用化需求 | `support_probe`（整表）与 `support_probe_declared`（库内 `populations` 声明自定义分母）均不修改通用模块跑通 |
@@ -136,3 +138,4 @@
 - P10：`ModelClient` 对 408/409/425/429/5xx 和传输错误做指数退避重试（默认 2 次，`Retry-After` 生效），4xx 不重试；`request_turn` 的 `model.failed` 事件带错误消息。
 - P11：`.github/workflows/ci.yml` 用 `uv sync --locked` + `unittest discover`；`backend/.env.example` 保留真实默认值并注明 `LLM_ALLOWED_BASES`。
 - P12：`LLM_ALLOWED_BASES` 白名单放行容器/兼容端点；提供 `Dockerfile`（需显式环境变量，不打包密钥）。
+- 流式输出（更正旧表述）：规划 / 执行 / 审查三阶段的模型正文、思考过程和工具参数增量已通过 `model.delta` 进入 SSE，工作台实时显示并按时间片合并后落库，回放保留生成顺序。仍存在的边界是：增量为约 0.12 秒或 160 字合并一次的块，不是逐 token 持久化；离线演示没有真实模型增量；命令行 `--jsonl` 输出同一事件流（含合并后的 `model.delta`）。“无 token 流 / 不支持流式”的说法已过时。
