@@ -90,4 +90,24 @@ describe('TurnCard', () => {
     expect(node.querySelector('.activity summary small').textContent).toBe('2 次工具调用 · 3.0 s')
     expect(node.querySelector('.report')).toBeNull()
   })
+
+  it('流式生成时显示模型增量与通道标签', () => {
+    const turn = {
+      ...completedTurn, terminal: false, report: null, plan: null, logs: [],
+      stream: { channel: 'reasoning', text: '先核对两期口径' },
+    }
+    const node = mount(turn)
+    const block = node.querySelector('.stream')
+    expect(block.dataset.channel).toBe('reasoning')
+    expect(block.querySelector('small').textContent).toBe('模型思考')
+    expect(block.querySelector('p').textContent).toBe('先核对两期口径')
+    const toolNode = mount({ ...turn, stream: { channel: 'tool', text: '{"month":"2026-07"}' } })
+    expect(toolNode.querySelector('.stream small').textContent).toBe('工具参数')
+  })
+
+  it('没有增量或已结束时不留流式块', () => {
+    const quiet = mount({ ...completedTurn, terminal: false, report: null, plan: null, logs: [], stream: { channel: '', text: '' } })
+    expect(quiet.querySelector('.stream')).toBeNull()
+    expect(mount(completedTurn).querySelector('.stream')).toBeNull()
+  })
 })

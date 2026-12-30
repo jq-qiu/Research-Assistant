@@ -79,7 +79,7 @@ cd ../backend
 python -X utf8 ../evals/check_general.py
 python -X utf8 ../evals/support_probe.py
 
-# 真实模型评测（需要本机桥接，见 backend/.env.example）
+# 真实模型评测（需要 DeepSeek 密钥或本机桥接，见 backend/.env.example）
 python -X utf8 ../evals/check_adaptive.py --arm adaptive --out out.jsonl
 python -X utf8 ../evals/check_holdout.py --batch batch1 --out out.jsonl
 ```
@@ -133,6 +133,6 @@ python -X utf8 ../evals/check_holdout.py --batch batch1 --out out.jsonl
 - 只覆盖登记了口径的指标（`measurements` / `order_count`）；未登记的新业务指标只能记 `consistency`。
 - 中文句式正则覆盖常见表达，不保证所有歧义句。
 - 评测样本量小（自建合成数据），不作泛化率承诺。
-- 真实模型结果依赖本机桥接，未做在线服务化部署。
+- 真实模型结果依赖外部对话服务（默认 DeepSeek 官方 API，可切回本机桥接），未做在线服务化部署。
 
 完整清单见 [docs/limitations.md](limitations.md)。

@@ -71,6 +71,7 @@ function newTurn(question) {
   return reactive({
     run_id: null, question, summary: '正在分析', meta: '', calls: 0,
     terminal: false, status: '', plan: null, logs: [], report: null, reason: null,
+    stream: { channel: '', text: '' },
   })
 }
 
@@ -88,6 +89,16 @@ function render(event) {
   }
   const turn = cursor.turn
   if (!turn) return
+  if (kind === 'turn.started') {
+    turn.stream = { channel: '', text: '' }
+  } else if (kind === 'model.delta') {
+    // 增量只保留最近一段，避免长回答把页面撑爆；最终消息仍以 model.succeeded 为准。
+    if (turn.stream.channel && turn.stream.channel !== data.channel) turn.stream.text = ''
+    turn.stream.channel = data.channel
+    turn.stream.text = (turn.stream.text + (data.text || '')).slice(-1200)
+  } else if (kind === 'model.succeeded' || kind === 'model.failed' || kind === 'model.cancelled') {
+    turn.stream = { channel: '', text: '' }
+  }
   if (data.steps) turn.plan = { revision: data.revision, steps: data.steps }
   const text = describe(kind, data)
   if (text) turn.summary = text

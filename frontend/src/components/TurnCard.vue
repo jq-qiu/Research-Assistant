@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { steps } from '../lib/labels.js'
 import { splitCitations } from '../lib/report.js'
 import SalesComparison from './SalesComparison.vue'
@@ -12,6 +12,8 @@ const copied = ref(false)
 let copiedTimer = null
 
 const mark = { completed: '✓', ready: '◉', blocked: '○' }
+const streamLabels = { reasoning: '模型思考', content: '模型输出', tool: '工具参数' }
+const streamLabel = computed(() => streamLabels[props.turn.stream?.channel] || '模型输出')
 
 async function cite(id) {
   activityOpen.value = true
@@ -38,6 +40,10 @@ function raw(fact) {
 <template>
   <article class="turn">
     <h2 class="question">{{ turn.question }}</h2>
+    <div class="stream" v-if="turn.stream && turn.stream.text" :data-channel="turn.stream.channel" aria-live="polite">
+      <small>{{ streamLabel }}</small>
+      <p>{{ turn.stream.text }}</p>
+    </div>
     <details
       class="activity"
       :open="activityOpen"

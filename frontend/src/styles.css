@@ -92,6 +92,9 @@ body:has(#detail:not([hidden])) header { position: sticky; top: 0; z-index: 2 }
 .turn:last-child { margin-bottom: 12px }
 .question { display: block; width: fit-content; max-width: 85%; margin: 0 0 21px auto; padding: 11px 17px; border-radius: 16px 16px 4px 16px; background: #eeedff; color: #292451; font-size: 15px; font-weight: 500; line-height: 1.75; white-space: pre-wrap }
 .activity > summary { color: #636e83; font-size: 13px; font-weight: 500; width: fit-content; max-width: 100%; padding: 5px 0; flex-wrap: wrap; gap: 6px 10px }
+.stream { margin: 0 0 12px 8px; padding: 8px 12px; border-radius: 10px; background: #f6f6fb; border: 1px solid #ecebf7; max-width: 92% }
+.stream small { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px }
+.stream p { margin: 0; font-size: 12px; line-height: 1.6; color: #4a5568; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace }
 .activity > summary:hover, .activity[open] > summary, .running > summary { color: var(--accent) }
 .activity > summary small { font-size: 12px; font-variant-numeric: tabular-nums }
 .activity .caret { width: 15px; transition: transform .15s }

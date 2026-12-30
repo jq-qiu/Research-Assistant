@@ -17,6 +17,14 @@ from app.tools.analysis import Dataset
 from app.tools.data_tools import data_registry
 
 
+def sse_response(events, *, done=True):
+    """把一组 OpenAI 兼容分片编码成 SSE 响应。"""
+    lines = [f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events]
+    if done:
+        lines.append("data: [DONE]\n\n")
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(lines).encode())
+
+
 class ModelClientTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -53,6 +61,170 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.for_stage("verifier").chat([{"role": "user", "content": "审"}])
                 await client.for_stage("planner").chat([{"role": "user", "content": "规划"}])
         self.assertEqual(seen, ["test-chat", "test-chat", "review-model", "test-chat"])
+
+    async def test_official_deepseek_uses_api_key_and_bridge_uses_token_file(self):
+        seen = []
+
+        def respond(request):
+            seen.append((request.url.host, request.url.path, request.headers["authorization"]))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        async with self.client(respond) as client:
+            await client.chat([])
+        base = "LLM_BASE_URL=http://127.0.0.1:8790/v1"
+        self.env.write_text(self.env.read_text(encoding="utf-8").replace(
+            base, "LLM_BASE_URL=https://api.deepseek.com/v1") + "LLM_API_KEY=official-key\n", encoding="utf-8")
+        async with self.client(respond) as client:
+            await client.chat([])
+        self.assertEqual(seen, [
+            ("127.0.0.1", "/v1/chat/completions", "Bearer test-local"),
+            ("api.deepseek.com", "/v1/chat/completions", "Bearer official-key"),
+        ])
+        # 官方地址缺少 LLM_API_KEY 时直接报错，不回退到桥接令牌文件。
+        self.env.write_text(self.env.read_text(encoding="utf-8").replace(
+            "LLM_API_KEY=official-key\n", ""), encoding="utf-8")
+        async with self.client(lambda _: self.fail("缺少密钥不应发送请求")) as client:
+            with self.assertRaisesRegex(ModelError, "LLM_API_KEY"):
+                await client.chat([])
+
+    async def test_streaming_assembles_content_usage_and_channels(self):
+        chunks = [
+            {"choices": [{"delta": {"role": "assistant", "reasoning_content": ""}}]},
+            {"choices": [{"delta": {"reasoning_content": "先算"}}]},
+            {"choices": [{"delta": {"content": '{"ok":'}}]},
+            {"choices": [{"delta": {"content": "true}"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10}},
+        ]
+        bodies, deltas, usages = [], [], []
+
+        def respond(request):
+            bodies.append(json.loads(request.content))
+            return sse_response(chunks)
+
+        async with self.client(respond) as client:
+            message = await client.chat(
+                [{"role": "user", "content": "查"}], max_tokens=64,
+                on_delta=lambda channel, text: deltas.append((channel, text)),
+                on_usage=usages.append,
+            )
+        self.assertTrue(bodies[0]["stream"])
+        self.assertEqual(bodies[0]["stream_options"], {"include_usage": True})
+        self.assertEqual(bodies[0]["max_tokens"], 64)
+        self.assertEqual(message, {"role": "assistant", "content": '{"ok":true}'})
+        self.assertEqual(deltas, [("reasoning", "先算"), ("content", '{"ok":'), ("content", "true}")])
+        self.assertEqual(usages, [TokenUsage(6, 4, 10)])
+
+    async def test_streaming_merges_tool_call_fragments(self):
+        chunks = [
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                                     "function": {"name": "ratio", "arguments": ""}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '{"month":'}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"2026-07"}'}}]}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+        deltas = []
+        async with self.client(lambda _: sse_response(chunks)) as client:
+            message = await client.chat([], on_delta=lambda channel, text: deltas.append((channel, text)))
+        self.assertEqual(message["tool_calls"], [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "ratio", "arguments": '{"month":"2026-07"}'},
+        }])
+        self.assertEqual(deltas, [("tool", '{"month":'), ("tool", '"2026-07"}')])
+
+    async def test_stream_retries_before_first_delta_but_not_after(self):
+        calls = []
+
+        def flaky(request):
+            calls.append(1)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"})
+            return sse_response([
+                {"choices": [{"delta": {"content": "恢复"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            ])
+
+        async with self.client(flaky) as client:
+            text = []
+            message = await client.chat([], on_delta=lambda channel, value: text.append((channel, value)))
+        self.assertEqual(message["content"], "恢复")
+        self.assertEqual(text, [("content", "恢复")])
+        self.assertEqual(len(calls), 2)
+
+        class Broken(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield 'data: {"choices":[{"delta":{"content":"半"}}]}\n\n'.encode()
+                raise httpx.ReadError("断开")
+
+        broken = []
+
+        def midstream(request):
+            broken.append(1)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Broken())
+
+        seen = []
+        async with self.client(midstream) as client:
+            with self.assertRaises(ModelError):
+                await client.chat([], on_delta=lambda channel, value: seen.append(value))
+        self.assertEqual(seen, ["半"])
+        self.assertEqual(len(broken), 1)  # 已展示增量后不再重试，避免文本重复
+
+    async def test_streamed_truncation_reports_usage_then_fails(self):
+        chunks = [
+            {"choices": [{"delta": {"content": "截断"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "length"}],
+             "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}},
+        ]
+        usages = []
+        async with self.client(lambda _: sse_response(chunks)) as client:
+            with self.assertRaisesRegex(ModelError, "截断"):
+                await client.chat([], on_delta=lambda channel, text: None, on_usage=usages.append)
+        self.assertEqual(usages, [TokenUsage(3, 2, 5)])
+
+    async def test_runtime_emits_coalesced_model_deltas(self):
+        def respond(request):
+            body = json.loads(request.content)
+            if "response_format" in body:
+                text = goal()["content"]
+                return sse_response([
+                    {"choices": [{"delta": {"content": text[:8]}}]},
+                    {"choices": [{"delta": {"content": text[8:]}}]},
+                    {"choices": [{"delta": {}, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10}},
+                ])
+            if body["messages"][-1]["role"] == "tool":
+                return sse_response([
+                    {"choices": [{"delta": {"reasoning_content": "先想"}}]},
+                    {"choices": [{"delta": {"content": "20%"}}]},
+                    {"choices": [{"delta": {}, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 30, "completion_tokens": 2, "total_tokens": 32}},
+                ])
+            return sse_response([
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "q", "type": "function",
+                                                         "function": {"name": "calculate_conversion_rate",
+                                                                      "arguments": "{}"}}]}}]},
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}},
+            ])
+
+        events = []
+        table = Dataset("样本", (("2026-07", "访客", 5, 1),), ())
+        async with self.client(respond) as client:
+            agent = Agent(client, data_registry(table, semantic_review=False), "系统")
+            run = await agent.run("七月", on_event=events.append)
+        self.assertEqual(run.status, "completed")
+        self.assertIn("20%", run.answer)
+        self.assertEqual(run.usage, RunUsage(3, 0, 48, 6, 54))
+        deltas = [event for event in events if event.kind == "model.delta"]
+        self.assertTrue(deltas)
+        self.assertEqual("".join(e.data["text"] for e in deltas
+                                 if e.data["stage"] == "agent" and e.data["channel"] == "content"), "20%")
+        self.assertEqual("".join(e.data["text"] for e in deltas
+                                 if e.data["stage"] == "agent" and e.data["channel"] == "reasoning"), "先想")
+        # 增量事件严格早于同一轮同阶段的成功事件，且序号单调递增。
+        self.assertEqual([e.seq for e in events], sorted(e.seq for e in events))
+        succeeded = {(e.turn, e.data["stage"]): e.seq for e in events if e.kind == "model.succeeded"}
+        self.assertTrue(all(e.seq < succeeded[(e.turn, e.data["stage"])] for e in deltas))
 
     def test_bad_usage_is_unknown_and_zero_is_valid(self):
         self.assertEqual(TokenUsage.parse({"prompt_tokens": 12, "completion_tokens": 0}),

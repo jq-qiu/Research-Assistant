@@ -106,7 +106,7 @@ uv run --locked python -X utf8 ../evals/check_general.py
 | [订单](examples/orders.csv) | 锁定已支付的 6 行，按区域汇总单价与数量的乘积。脚本先用错列名，收到错误提示后改用汇总值选出前两名 | 华北 181、华东 170、华南 93。程序按选中的组计算 351 ÷ 444 = 79.05% |
 | [物流](examples/delivery.csv) | 取 5 条已签收记录，逐单计算逾期小时数，未逾期计零并保留在分母里 | (3 + 0 + 2 + 4 + 0) ÷ 5 = 1.8 小时。验收脚本核对已知答案，运行时标为“未独立复算” |
 
-**接入真实模型**　在 `backend` 目录按[模型服务](#模型服务)配置桥接后执行以下命令，均会消耗模型额度。第一条分别检查两份样例，任何一份未通过都会返回非零退出码。第二条运行一次自定义提问并导出证据。
+**接入真实模型**　在 `backend` 目录按[模型服务](#模型服务)配置 DeepSeek 密钥（或切回本机桥接）后执行以下命令，均会消耗模型额度。第一条分别检查两份样例，任何一份未通过都会返回非零退出码。第二条运行一次自定义提问并导出证据。
 
 ```powershell
 uv run --locked python -X utf8 ../evals/check_general.py --live
@@ -139,7 +139,7 @@ uv run --locked python -X utf8 ../evals/check_general.py --sandbox docker
 
 ## 转化率分析
 
-在仓库根目录打开 PowerShell。首次使用请按下方“模型服务”配置本机桥接，再执行以下命令。选择任意一条提问即可，每次都启动独立任务。
+在仓库根目录打开 PowerShell。首次使用请按下方“模型服务”配置模型服务，再执行以下命令。选择任意一条提问即可，每次都启动独立任务。
 
 ```powershell
 Set-Location backend
@@ -149,7 +149,7 @@ uv run --locked python -X utf8 -m app --csv ../examples/segments.csv "为什么 
 uv run --locked python -X utf8 -m app --csv ../examples/missing_visits.csv "7 月整体转化率是多少？"
 ```
 
-前两条应看到工具事件和最终回答。第三条应请求补充 `visits` 并以退出码 2 结束，补齐后可用完整 CSV 重新运行。加 `--jsonl` 可逐行读取事件。只处理有权使用的小型本地表，输入表头为 `month,visitor_type,visits,conversions`。问题、汇总数值和分组标签会随对话经桥接发送给模型，原始文件路径和完整 CSV 不作为工具参数发送。
+前两条应看到工具事件和最终回答。第三条应请求补充 `visits` 并以退出码 2 结束，补齐后可用完整 CSV 重新运行。加 `--jsonl` 可逐行读取事件。只处理有权使用的小型本地表，输入表头为 `month,visitor_type,visits,conversions`。问题、汇总数值和分组标签会随对话发送给对话服务，原始文件路径和完整 CSV 不作为工具参数发送。
 
 在 `backend` 目录执行 `uv run --locked python -X utf8 ../evals/check_agent.py` 可一次验收 12 道题，覆盖上述三类场景、否定与排除表达、枚举和连续月份、定量分解。这会真实调用对话模型，消耗额度。评测核对本组合成样例的月份、分子分母、分组趋势、带符号的贡献项、工具路径和计划完成状态。
 
@@ -281,20 +281,21 @@ uv run --locked python -X utf8 ../evals/audit_runtime.py
 
 | 功能 | 默认模型 | 凭据 |
 |---|---|---|
-| 对话与工具选择 | `deepseek-v4.1-flash` | 本机 WorkBuddy 桥接，每次调用时读取 `LLM_API_KEY_FILE` 指向的本地令牌 |
+| 对话与工具选择 | `deepseek-flash` | DeepSeek 官方 API，`LLM_API_KEY` |
+| 对话可选审查模型 | `deepseek-v4-pro`（设置 `LLM_REVIEW_MODEL` 后仅审查阶段使用） | 同一把 `LLM_API_KEY` |
 | [生成向量](https://docs.siliconflow.cn/docs/api/embeddings-post) | `Qwen/Qwen3-Embedding-0.6B` | 硅基流动 `SILICONFLOW_API_KEY` |
 | [文档重排序](https://docs.siliconflow.cn/docs/api/rerank-post) | `BAAI/bge-reranker-v2-m3` | 同一把硅基流动密钥 |
 
 开发阶段使用原检索组合，向量默认维度为 1024。完整流程开发完成后，再按[检索模型对照计划](docs/roadmap.md#检索模型对照计划)评估升级。
 
-本机桥接如果尚未运行，在单独的 PowerShell 窗口启动，保留窗口运行。
+对话默认直连 DeepSeek 官方 `https://api.deepseek.com/v1`，模型为 `deepseek-flash`，流式返回开启（`stream: true`）。模型正文、思考过程和工具参数的增量通过 `model.delta` 事件进入 SSE 事件流，按时间片合并后再落库，回放时保留同样的生成顺序。可选地设置 `LLM_REVIEW_MODEL`（例如 `deepseek-v4-pro`），让审查阶段（`verifier`）单独使用另一个模型，执行与规划保持不变；未设置时两者共用 `LLM_MODEL`。
+
+也保留原先的本机 WorkBuddy 桥接方式：将 `LLM_BASE_URL` 改为 `http://127.0.0.1:8790/v1`，密钥来源换成 `LLM_API_KEY_FILE` 指向的令牌文件。客户端按地址隔离凭据：官方两个地址（`https://api.deepseek.com` 及其 `/v1`）只读取 `LLM_API_KEY`，本机桥接只读取令牌文件，两者不会互发；其它兼容端点须通过 `LLM_ALLOWED_BASES` 显式加入白名单。本机桥接如果尚未运行，可在单独的 PowerShell 窗口启动：
 
 ```powershell
 Set-Location "$env:USERPROFILE\workbuddy-to-dsh"
 node .\dashboard\server.mjs
 ```
-
-桥接使用 `http://127.0.0.1:8790/v1`，硅基流动使用 `https://api.siliconflow.cn/v1`。客户端限定了这两个服务地址。调整对话模型时，将 `LLM_MODEL` 改为桥接已经启用的模型标识，不会自动切换模型。可选地设置 `LLM_REVIEW_MODEL`，让审查阶段（`verifier`）单独使用另一个模型，执行与规划的模型保持不变；未设置时两者共用 `LLM_MODEL`。
 
 在 `backend` 目录按需运行以下命令。检查会发送少量固定的合成文本，可能消耗服务额度。选择 `chat` 只验证模型能否给出正确的工具名和月份参数，不执行工具。选择 `all` 也会验证向量生成和重排序。
 

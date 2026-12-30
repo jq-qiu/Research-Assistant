@@ -29,6 +29,37 @@ class ChatModel(Protocol):
                    max_tokens: int, on_usage: UsageSink, json_output: bool) -> dict: ...
 
 
+class DeltaEmitter:
+    """把模型增量按时间片合并成 model.delta 事件，避免逐 token 写事件表。
+
+    合并后仍是实时推送：一个几百字的回答通常只有十几条事件，
+    回放时能看到同样的生成顺序，而事件表不必承受每 token 一行。
+    """
+
+    def __init__(self, state: State, stage: str, *, interval: float = 0.12, limit: int = 160):
+        self.state, self.stage = state, stage
+        self.interval, self.limit = interval, limit
+        self.pending: dict[str, list[str]] = {}
+        self.updated = monotonic()
+
+    def __call__(self, channel: str, text: str) -> None:
+        if not text:
+            return
+        self.pending.setdefault(channel, []).append(text)
+        now = monotonic()
+        total = sum(len("".join(parts)) for parts in self.pending.values())
+        if now - self.updated >= self.interval or total >= self.limit:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.pending:
+            return
+        for channel, parts in self.pending.items():
+            self.state.emit("model.delta", stage=self.stage, channel=channel, text="".join(parts))
+        self.pending.clear()
+        self.updated = monotonic()
+
+
 async def request_turn(state: State, model: ChatModel, schemas: list[dict],
                        budget: Budget, *, stage: str = "agent",
                        messages: list[dict] | None = None) -> tuple[dict, list[Call]]:
@@ -40,9 +71,12 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
     state.emit("model.started", stage=stage, message_count=len(messages))
     started = monotonic()
     kind = "model.failed"
+    # 只有真实客户端才支持增量回调，测试里的假模型保持原接口不变。
+    emitter = DeltaEmitter(state, stage) if isinstance(model, ModelClient) else None
     try:
+        extra = {"on_delta": emitter} if emitter is not None else {}
         message = await chat.chat(messages, tools=schemas, max_tokens=budget.max_tokens,
-                                   json_output=structured, on_usage=lambda u: state.record_usage(u, stage))
+                                   json_output=structured, on_usage=lambda u: state.record_usage(u, stage), **extra)
         response = parse_turn(message)
         if stage == "planner" and response[1]:
             raise InvalidPlan
@@ -57,6 +91,8 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
         message = str(exc)
         raise
     finally:
+        if emitter is not None:
+            emitter.flush()
         state.emit(kind, stage=stage, duration_ms=round((monotonic() - started) * 1000),
                    **({} if kind != "model.failed" else {"message": locals().get("message", "")}))
         if kind != "model.succeeded" or not response[1]:
