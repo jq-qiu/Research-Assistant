@@ -8,6 +8,16 @@
 
 > 第一次看这个仓库？先读 [docs/interview-guide.md](docs/interview-guide.md)（5 分钟导读：定位、架构、端到端例子、怎么验证）。开发过程记录在 [docs/optimization-plan.md](docs/optimization-plan.md)，已知边界在 [docs/limitations.md](docs/limitations.md)。
 
+## 成果速览
+
+| 项目 | 结果 | 出处 |
+|---|---|---|
+| 单元测试 | 411 项全部通过（`unittest discover -s tests`，约 3.5 分钟） | 仓库现状 |
+| 陌生业务迁移（7 题，两版对照） | 4/7 → 6/7，同一模型、同一评分器 | [holdout.md](docs/holdout.md) |
+| 修复后真实模型复测 | 两期自主调查 5/5，留出集 7/7（已暴露题目的回归，非盲测） | [holdout.md](docs/holdout.md) |
+| 核验机制 | 口径登记 → 可编译 SQL → 原始明细独立复算 → 模板拼报告并逐条比对证据 | [docs/interview-guide.md](docs/interview-guide.md) |
+| 许可证 | MIT | [LICENSE](LICENSE) |
+
 ## Olist 电商多表分析
 
 选择“Olist 电商多表”，直接问“帮我调查一下为什么 8 月销售额下降了”。按现有记录，2018 年 8 月比 7 月下降 3.38%。但 8 月最后两天的订单全部取消，两个月都只算到 29 日时，销售额反而增长 6.75%。系统会并列展示两个结果，暂停整月归因。再问“为什么 2018 年 6 月销售额下降？”，可以看到系统如何核对品类、买家与地区。[查看调查过程和验收命令](docs/sales-investigation.md)。
