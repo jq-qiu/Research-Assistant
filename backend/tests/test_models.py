@@ -38,6 +38,22 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
     def client(self, handler):
         return ModelClient(self.env, transport=httpx.MockTransport(handler))
 
+    async def test_review_stage_can_route_to_its_own_model(self):
+        seen = []
+
+        def respond(request):
+            seen.append(json.loads(request.content)["model"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        async with self.client(respond) as client:
+            self.assertEqual(client.model_for("verifier"), "test-chat")
+            await client.for_stage("verifier").chat([{"role": "user", "content": "审"}])
+            await client.for_stage("agent").chat([{"role": "user", "content": "查"}])
+            with patch.dict(os.environ, {"LLM_REVIEW_MODEL": "review-model"}):
+                await client.for_stage("verifier").chat([{"role": "user", "content": "审"}])
+                await client.for_stage("planner").chat([{"role": "user", "content": "规划"}])
+        self.assertEqual(seen, ["test-chat", "test-chat", "review-model", "test-chat"])
+
     def test_bad_usage_is_unknown_and_zero_is_valid(self):
         self.assertEqual(TokenUsage.parse({"prompt_tokens": 12, "completion_tokens": 0}),
                          TokenUsage(12, 0, 12))

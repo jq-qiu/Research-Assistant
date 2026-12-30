@@ -294,7 +294,7 @@ Set-Location "$env:USERPROFILE\workbuddy-to-dsh"
 node .\dashboard\server.mjs
 ```
 
-桥接使用 `http://127.0.0.1:8790/v1`，硅基流动使用 `https://api.siliconflow.cn/v1`。客户端限定了这两个服务地址。调整对话模型时，将 `LLM_MODEL` 改为桥接已经启用的模型标识，不会自动切换模型。
+桥接使用 `http://127.0.0.1:8790/v1`，硅基流动使用 `https://api.siliconflow.cn/v1`。客户端限定了这两个服务地址。调整对话模型时，将 `LLM_MODEL` 改为桥接已经启用的模型标识，不会自动切换模型。可选地设置 `LLM_REVIEW_MODEL`，让审查阶段（`verifier`）单独使用另一个模型，执行与规划的模型保持不变；未设置时两者共用 `LLM_MODEL`。
 
 在 `backend` 目录按需运行以下命令。检查会发送少量固定的合成文本，可能消耗服务额度。选择 `chat` 只验证模型能否给出正确的工具名和月份参数，不执行工具。选择 `all` 也会验证向量生成和重排序。
 

@@ -9,7 +9,7 @@ from typing import Protocol
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from app.models.client import ModelError
+from app.models.client import ModelClient, ModelError
 from app.models.usage import UsageSink
 from app.tools.base import NeedsInput
 from app.tools.registry import InvalidPlan, InvalidVerdict, MalformedVerdict, RepairablePlan, ToolRegistry
@@ -33,6 +33,7 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
                        budget: Budget, *, stage: str = "agent",
                        messages: list[dict] | None = None) -> tuple[dict, list[Call]]:
     structured = stage != "agent"
+    chat = model.for_stage(stage) if isinstance(model, ModelClient) else model
     messages = messages if structured else fold_tool_messages(state.messages, budget.max_context_chars)
     state.turns += 1
     state.emit("turn.started", stage=stage)
@@ -40,7 +41,7 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
     started = monotonic()
     kind = "model.failed"
     try:
-        message = await model.chat(messages, tools=schemas, max_tokens=budget.max_tokens,
+        message = await chat.chat(messages, tools=schemas, max_tokens=budget.max_tokens,
                                    json_output=structured, on_usage=lambda u: state.record_usage(u, stage))
         response = parse_turn(message)
         if stage == "planner" and response[1]:

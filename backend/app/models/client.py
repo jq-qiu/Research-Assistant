@@ -51,6 +51,17 @@ class ModelClient:
     def chat_model(self) -> str:
         return self._get("LLM_MODEL")
 
+    def model_for(self, stage: str) -> str:
+        """审查阶段可用独立模型：配置 LLM_REVIEW_MODEL 时生效，否则沿用 LLM_MODEL。"""
+        if stage == "verifier":
+            value = os.environ.get("LLM_REVIEW_MODEL") or self._env.get("LLM_REVIEW_MODEL")
+            if value and value.strip():
+                return value.strip()
+        return self.chat_model
+
+    def for_stage(self, stage: str) -> "StageModel":
+        return StageModel(self, self.model_for(stage))
+
     def _bridge_token(self) -> str:
         try:
             token = Path(self._get("LLM_API_KEY_FILE")).expanduser().read_text(
@@ -135,8 +146,9 @@ class ModelClient:
     async def chat(
         self, messages: list[dict], *, tools: list[dict] | None = None,
         max_tokens: int | None = None, on_usage: UsageSink | None = None, json_output: bool = False,
+        model: str | None = None,
     ) -> dict:
-        body = {"model": self.chat_model, "messages": messages, "stream": False}
+        body = {"model": model or self.chat_model, "messages": messages, "stream": False}
         if tools:
             body["tools"] = tools
         if json_output:
@@ -196,3 +208,20 @@ class ModelClient:
         except (KeyError, TypeError, ValueError):
             raise ModelError("重排数量、文档索引或分数无效") from None
         return results
+
+
+class StageModel:
+    """按阶段绑定模型名的轻量视图，接口与 ModelClient.chat 一致，供 request_turn 直接调用。"""
+
+    def __init__(self, client: ModelClient, model: str):
+        self._client = client
+        self._model = model
+
+    async def chat(
+        self, messages: list[dict], *, tools: list[dict] | None = None,
+        max_tokens: int | None = None, on_usage: UsageSink | None = None, json_output: bool = False,
+    ) -> dict:
+        return await self._client.chat(
+            messages, tools=tools, max_tokens=max_tokens, on_usage=on_usage,
+            json_output=json_output, model=self._model,
+        )
