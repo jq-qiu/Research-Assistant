@@ -71,7 +71,7 @@
 - **已完成**：`holdout_cases.BATCH2` 两个新库扩到 6 题；`holdout_cases_batch3.py` 再新增 `canteen / parcel / library` 三个合成库各 6 题（反向比较、同比、环比、错误前提、反向期间、缺字段），共 18 题，`check_holdout.py --batch batch3` 复用同一评分器与四列归因。
 - **已完成**：`check_holdout.py --batch batch2/batch3` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
 - **已完成**：`four_axis.classify` 增加 `execution_check` 回调，`check_holdout` 传入基于独立计数的判据，`execution` 列不再恒为 `not_available`（`test_holdout_execution_column_is_decidable`）。
-- **已完成**：`rate_planner` 重试时携带字段级结构纠错（`plan_repair_detail`：指出被拒字段与约束，仅用于纠正提示，不进事件与会话）；候选维度附带 `values` 样例取值，用于把题面用词对到真实字段取值（如「窗口」→ `desk` 的「东窗」「西窗」）。两项修复后对已揭晓的第三批做回归探测：借阅库 4 道失败题均一次通过规划（属于回归，不计入盲测）。
+- **已完成**：`rate_planner` 重试时携带字段级结构纠错（`plan_repair_detail`：指出被拒字段与约束，仅用于纠正提示，不进事件与会话）；候选维度附带 `values` 样例取值，用于把题面用词对到真实字段取值（如「窗口」→ `desk` 的「东窗」「西窗」）。两项修复后对已揭晓的第三批整批回归：18/18 通过、全部首轮规划通过（属于回归，不计入盲测，详见 [holdout.md](holdout.md)）。
 - 样本量：首批 7 题 + 第二批 6 题 + 第三批 18 题（合计 31 题）、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型结果：首批 7/7；第二批 4 题版第三次 4/4，6 题版 5/6（缺字段题澄清错误）；第三批生成后首次运行 14/18（餐厅 6/6、包裹 6/6、借阅 2/6；借阅 4 题因模型把「窗口」当成时间窗口返回空 `axes`，违反 `RateTask` 至少 1 项的约束，判 `invalid_plan` 执行失败，详见 [holdout.md](holdout.md)）。文档已写明不是盲测、不能估算真实业务正确率。
 - **仍未覆盖**：31 题都是小规模合成库，没有真实业务库上的盲测；第三批题目在首次结果揭晓后已转为回归集，不能重复计入盲测成绩；规划器修复后的效果尚无新一批独立留出题验证。
 

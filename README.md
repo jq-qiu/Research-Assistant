@@ -17,7 +17,7 @@
 | 单元测试 | 426 项全部通过（`unittest discover -s tests`，约 4 分钟；`coverage` 行覆盖率 92%，CI 门槛 90%；前端 35 项） | 仓库现状 |
 | 陌生业务迁移（7 题，两版对照） | 4/7 → 6/7，同一模型、同一评分器 | [holdout.md](docs/holdout.md) |
 | 修复后真实模型复测 | 两期自主调查 5/5，留出集 7/7（已暴露题目的回归，非盲测） | [holdout.md](docs/holdout.md) |
-| 第三批独立留出题（3 新库 18 题，`deepseek-flash`） | 14/18（餐厅 6/6、包裹 6/6、借阅 2/6；借阅 4 题模型把「窗口」误解为时间窗口返回空 `axes`，判执行失败）；生成后首次暴露，非盲测 | [holdout.md](docs/holdout.md) |
+| 第三批独立留出题（3 新库 18 题，`deepseek-flash`） | 14/18（餐厅 6/6、包裹 6/6、借阅 2/6；借阅 4 题模型把「窗口」误解为时间窗口返回空 `axes`，判执行失败）；规划器补候选取值与重试纠错后回归 18/18（已揭晓题目，非盲测） | [holdout.md](docs/holdout.md) |
 | 裸 Text2SQL 同题对比（7 题，`deepseek-flash`） | 两组均 7/7；链路约 3.2 倍 token、多 2.2 倍模型调用；同一批题另一次链路复跑 6/7（一对多重复记录口径错） | [comparison-bare-sql.md](docs/comparison-bare-sql.md) |
 | 核验机制 | 口径登记 → 可编译 SQL → 原始明细独立复算 → 模板拼报告并逐条比对证据 | [docs/interview-guide.md](docs/interview-guide.md) |
 | 许可证 | MIT | [LICENSE](LICENSE) |
