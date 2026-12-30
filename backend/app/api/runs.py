@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import uuid4
@@ -44,7 +45,8 @@ class RunManager:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY, dataset TEXT NOT NULL, question TEXT NOT NULL,
-                    status TEXT NOT NULL, last_seq INTEGER NOT NULL
+                    status TEXT NOT NULL, last_seq INTEGER NOT NULL,
+                    created_at REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
                 );
                 CREATE TABLE IF NOT EXISTS events (
                     run_id TEXT NOT NULL, seq INTEGER NOT NULL, turn INTEGER NOT NULL,
@@ -57,6 +59,11 @@ class RunManager:
                 CREATE INDEX IF NOT EXISTS by_parent ON conversations(parent_id);
                 CREATE INDEX IF NOT EXISTS by_session ON conversations(session_id);
             """)
+            # 旧库补 created_at：已有记录按升级时刻计，避免刚升级就被 TTL 清理当成过期数据。
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(runs)")}
+            if "created_at" not in columns:
+                self.db.execute("ALTER TABLE runs ADD COLUMN created_at REAL")
+                self.db.execute("UPDATE runs SET created_at=? WHERE created_at IS NULL", (time.time(),))
         for row in self.db.execute("SELECT run_id FROM runs WHERE status='running'").fetchall():
             self._boundary(row["run_id"], "run.interrupted", {}, "interrupted")
 
@@ -132,7 +139,9 @@ class RunManager:
                     raise Conflict("请等待当前分析结束或补充说明后，在同一份数据上追问。")
                 if parent["next_id"]:
                     raise Conflict("本轮已有追问，请刷新后打开下一轮。")
-            self.db.execute("INSERT INTO runs VALUES (?,?,?,'running',0)", (run_id, dataset, question))
+            self.db.execute(
+                "INSERT INTO runs (run_id, dataset, question, status, last_seq, created_at) "
+                "VALUES (?,?,?,'running',0,?)", (run_id, dataset, question, time.time()))
             if agent.session:
                 self.db.execute("INSERT INTO conversations VALUES (?,?,?)", (run_id, agent.session.name, parent_id))
         self._schedule(agent, run_id, question, resume=False)

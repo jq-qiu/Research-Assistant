@@ -477,37 +477,102 @@ class CostTests(unittest.TestCase):
                     os.environ[k] = v
 
 class PruneTests(unittest.TestCase):
-    def test_prune_removes_stale_checkpoints_and_finished_runs(self):
-        # P15：显式清理入口，按 TTL 删检查点；runs.sqlite3 清非 running 的运行。
+    def make_dir(self, *, legacy: bool = False):
+        """建一个带检查点与运行库的临时目录；legacy 模拟没有 created_at 的旧库。"""
         import sqlite3
         import tempfile
-        import time
         from pathlib import Path
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
+        (folder / "checkpoints").mkdir()
+        db = sqlite3.connect(folder / "runs.sqlite3")
+        if legacy:
+            db.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, dataset TEXT, question TEXT, "
+                       "status TEXT, last_seq INTEGER)")
+        else:
+            db.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, dataset TEXT, question TEXT, "
+                       "status TEXT, last_seq INTEGER, created_at REAL)")
+        db.execute("CREATE TABLE events (run_id TEXT, seq INTEGER, turn INTEGER, elapsed_ms INTEGER, kind TEXT, data TEXT)")
+        db.execute("CREATE TABLE conversations (run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_id TEXT)")
+        db.commit()
+        db.close()
+        return folder, (lambda: sqlite3.connect(folder / "runs.sqlite3"))
+
+    def test_prune_respects_ttl_and_cleans_conversations(self):
+        # P15：只删超过 TTL 的已完成运行，运行中的永远保留；事件与会话关联同步清理。
+        import os
+        import time
         from app.maintenance import prune
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            (folder / "checkpoints").mkdir()
-            old = folder / "checkpoints" / "old.sqlite3"
-            old.write_bytes(b"x")
-            os_time = time.time() - 10 * 86400
-            import os
-            os.utime(old, (os_time, os_time))
-            fresh = folder / "checkpoints" / "fresh.sqlite3"
-            fresh.write_bytes(b"y")
-            db = sqlite3.connect(folder / "runs.sqlite3")
-            db.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, dataset TEXT, question TEXT, status TEXT, last_seq INTEGER)")
-            db.execute("CREATE TABLE events (run_id TEXT, seq INTEGER, turn INTEGER, elapsed_ms INTEGER, kind TEXT, data TEXT)")
-            db.execute("INSERT INTO runs VALUES ('old','d','q','completed',1)")
-            db.execute("INSERT INTO runs VALUES ('live','d','q','running',1)")
-            db.commit()
-            db.close()
-            removed = prune(folder, days=7)
-            self.assertEqual(removed["checkpoints"], 1)
-            self.assertTrue(fresh.exists())
-            check = sqlite3.connect(folder / "runs.sqlite3")
-            ids = {r[0] for r in check.execute("SELECT run_id FROM runs")}
-            check.close()
-            self.assertEqual(ids, {"live"})
+        folder, connect = self.make_dir()
+        now = time.time()
+        old = folder / "checkpoints" / "old.sqlite3"
+        old.write_bytes(b"x")
+        past = now - 10 * 86400
+        os.utime(old, (past, past))
+        (folder / "checkpoints" / "fresh.sqlite3").write_bytes(b"y")
+        db = connect()
+        db.execute("INSERT INTO runs VALUES ('old','d','q','completed',1,?)", (now - 10 * 86400,))
+        db.execute("INSERT INTO runs VALUES ('fresh','d','q','completed',1,?)", (now - 86400,))
+        db.execute("INSERT INTO runs VALUES ('live','d','q','running',1,?)", (now - 30 * 86400,))
+        for run_id in ("old", "fresh", "live"):
+            db.execute("INSERT INTO events VALUES (?,1,0,0,'run.started','{}')", (run_id,))
+            db.execute("INSERT INTO conversations VALUES (?,?,NULL)", (run_id, f"s-{run_id}"))
+        db.commit()
+        db.close()
+        removed = prune(folder, days=7, now=now)
+        self.assertEqual(removed, {"checkpoints": 1, "runs": 1, "conversations": 1})
+        self.assertFalse(old.exists())
+        self.assertTrue((folder / "checkpoints" / "fresh.sqlite3").exists())
+        check = connect()
+        runs = {r[0] for r in check.execute("SELECT run_id FROM runs")}
+        events = {r[0] for r in check.execute("SELECT DISTINCT run_id FROM events")}
+        talks = {r[0] for r in check.execute("SELECT run_id FROM conversations")}
+        check.close()
+        self.assertEqual(runs, {"fresh", "live"})
+        self.assertEqual(events, {"fresh", "live"})
+        self.assertEqual(talks, {"fresh", "live"})
+
+    def test_prune_removes_orphan_conversations(self):
+        import time
+        from app.maintenance import prune
+        folder, connect = self.make_dir()
+        now = time.time()
+        db = connect()
+        db.execute("INSERT INTO conversations VALUES ('ghost','s-ghost',NULL)")
+        db.commit()
+        db.close()
+        removed = prune(folder, days=7, now=now)
+        self.assertEqual(removed["conversations"], 1)
+
+    def test_prune_legacy_runs_table_falls_back_to_file_time(self):
+        # 旧库没有 created_at：按 runs.sqlite3 文件时间判定，文件早于 TTL 才清理。
+        import os
+        import time
+        from app.maintenance import prune
+        folder, connect = self.make_dir(legacy=True)
+        now = time.time()
+        db = connect()
+        db.execute("INSERT INTO runs VALUES ('old','d','q','completed',1)")
+        db.execute("INSERT INTO runs VALUES ('live','d','q','running',1)")
+        db.commit()
+        db.close()
+        # 文件时间设为 10 天前：旧运行应被清理，running 保留。
+        past = now - 10 * 86400
+        os.utime(folder / "runs.sqlite3", (past, past))
+        removed = prune(folder, days=7, now=now)
+        self.assertEqual(removed["runs"], 1)
+        check = connect()
+        ids = {r[0] for r in check.execute("SELECT run_id FROM runs")}
+        check.close()
+        self.assertEqual(ids, {"live"})
+        # 文件时间是刚刚：宁可保留，也不在缺少时间戳时误删。
+        os.utime(folder / "runs.sqlite3", (now, now))
+        db = connect()
+        db.execute("INSERT INTO runs VALUES ('old2','d','q','completed',1)")
+        db.commit()
+        db.close()
+        self.assertEqual(prune(folder, days=7, now=now)["runs"], 0)
 
 class UsageCostEventTests(unittest.TestCase):
     def test_run_event_carries_cost_when_prices_configured(self):

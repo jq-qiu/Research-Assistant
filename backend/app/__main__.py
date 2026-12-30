@@ -125,8 +125,15 @@ async def main() -> int:
     if args.prune is not None:
         from app.maintenance import prune
 
-        removed = prune(CHECKPOINT_DIR.parent, days=args.prune)
-        print(f"已清理检查点 {removed['checkpoints']} 个、历史运行 {removed['runs']} 条")
+        # 命令行检查点在 .insightagent/checkpoints，工作台数据在 .insightagent/web；两处都要清。
+        totals = {"checkpoints": 0, "runs": 0, "conversations": 0}
+        for target in (CHECKPOINT_DIR.parent, CHECKPOINT_DIR.parent / "web"):
+            if not target.is_dir():
+                continue
+            for key, value in prune(target, days=args.prune).items():
+                totals[key] = totals.get(key, 0) + value
+        print(f"已清理检查点 {totals['checkpoints']} 个、历史运行 {totals['runs']} 条、"
+              f"会话关联 {totals['conversations']} 条")
         return 0
     if args.adaptive and (args.mode != "olist" or args.hybrid_search):
         parser.error("--adaptive 仅适用于 olist 的独立比率调查，不能同时使用 --hybrid-search")

@@ -23,6 +23,26 @@ from tests.test_olist import APPROVED, TOTAL, fixture
 from tests.test_semantic import DRAFT, RATE, request
 
 
+class BindTests(unittest.TestCase):
+    def test_bind_defaults_to_loopback_and_reads_env(self):
+        # 默认仍只绑回环；容器通过 INSIGHTAGENT_HOST/PORT 显式放开并校验端口。
+        import os
+        from unittest.mock import patch
+        from app.api.__main__ import bind
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("INSIGHTAGENT_HOST", None)
+            os.environ.pop("INSIGHTAGENT_PORT", None)
+            self.assertEqual(bind(), ("127.0.0.1", 8000))
+        with patch.dict(os.environ, {"INSIGHTAGENT_HOST": "0.0.0.0", "INSIGHTAGENT_PORT": "9000"}):
+            self.assertEqual(bind(), ("0.0.0.0", 9000))
+        with patch.dict(os.environ, {"INSIGHTAGENT_PORT": "abc"}):
+            with self.assertRaises(SystemExit):
+                bind()
+        with patch.dict(os.environ, {"INSIGHTAGENT_PORT": "70000"}):
+            with self.assertRaises(SystemExit):
+                bind()
+
+
 class BackgroundTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -78,6 +98,27 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.agent.run("不能传入路径", run_id="../test")
             self.assertEqual(self.agent.model.chat.await_count, 3)
+
+    async def test_run_manager_records_created_at_and_migrates_legacy_database(self):
+        # 新增列供 --prune 做 TTL 判定；旧库升级时补列，已有记录不会被立即当成过期。
+        import sqlite3
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            db = sqlite3.connect(path / "runs.sqlite3")
+            db.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, dataset TEXT NOT NULL, "
+                       "question TEXT NOT NULL, status TEXT NOT NULL, last_seq INTEGER NOT NULL)")
+            db.execute("INSERT INTO runs VALUES ('r1','segments','q','completed',1)")
+            db.commit()
+            db.close()
+            manager = RunManager(path)
+            try:
+                row = manager.db.execute("SELECT created_at FROM runs WHERE run_id='r1'").fetchone()
+                self.assertAlmostEqual(row[0], time.time(), delta=60)
+                fresh = manager.start(self.agent, "orders", "统计销售额")
+                self.assertAlmostEqual(manager.get(fresh["run_id"])["created_at"], time.time(), delta=60)
+            finally:
+                await manager.close()
 
     async def test_cancel_before_first_turn_and_during_inference(self):
         early = self.runs.start(self.agent, "orders", "问题")["run_id"]
