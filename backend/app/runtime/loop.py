@@ -40,7 +40,8 @@ class DeltaEmitter:
         self.state, self.stage = state, stage
         self.interval, self.limit = interval, limit
         self.pending: dict[str, list[str]] = {}
-        self.updated = monotonic()
+        # 首块立即推送，之后按时间片或字数合并，避免慢速 token 逐个落库。
+        self.updated = float("-inf")
 
     def __call__(self, channel: str, text: str) -> None:
         if not text:
@@ -71,6 +72,7 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
     state.emit("model.started", stage=stage, message_count=len(messages))
     started = monotonic()
     kind = "model.failed"
+    error = ""
     # 只有真实客户端才支持增量回调，测试里的假模型保持原接口不变。
     emitter = DeltaEmitter(state, stage) if isinstance(model, ModelClient) else None
     try:
@@ -79,8 +81,10 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
                                    json_output=structured, on_usage=lambda u: state.record_usage(u, stage), **extra)
         response = parse_turn(message)
         if stage == "planner" and response[1]:
+            error = "规划阶段返回了工具调用，响应协议不符"
             raise InvalidPlan
         if stage == "verifier" and response[1]:
+            error = "审查阶段返回了工具调用，响应协议不符"
             raise InvalidVerdict
         kind = "model.succeeded"
         return response
@@ -88,13 +92,13 @@ async def request_turn(state: State, model: ChatModel, schemas: list[dict],
         kind = "model.cancelled"
         raise
     except ModelError as exc:
-        message = str(exc)
+        error = str(exc)
         raise
     finally:
         if emitter is not None:
             emitter.flush()
         state.emit(kind, stage=stage, duration_ms=round((monotonic() - started) * 1000),
-                   **({} if kind != "model.failed" else {"message": locals().get("message", "")}))
+                   **({} if kind != "model.failed" else {"message": error}))
         if kind != "model.succeeded" or not response[1]:
             state.emit("turn.finished", stage=stage, batch_size=0, code=kind)
 

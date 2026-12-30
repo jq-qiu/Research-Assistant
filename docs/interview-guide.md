@@ -65,11 +65,11 @@
 ## 5. 怎么验证（可复现）
 
 ```bash
-# 全量离线测试（411 项，不调模型）
+# 全量离线测试（426 项，不调模型）
 cd backend
 .venv/Scripts/python.exe -B -X utf8 -m unittest discover -s tests
 
-# 前端单元测试（23 项，Vitest + happy-dom）
+# 前端单元测试（35 项，Vitest + happy-dom）
 cd ../frontend
 npm ci
 npm test
@@ -86,10 +86,10 @@ python -X utf8 ../evals/check_holdout.py --batch batch1 --out out.jsonl
 
 已记录的真实模型结果（详见 `docs/holdout.md`，样本量小，不作泛化率）：
 - `check_adaptive --arm adaptive`：10 / 10
-- `check_holdout --batch batch1`：7 / 7；`batch2`（6 题版）：5 / 6（缺字段题模型把已有列当工龄）；4 题版曾 4 / 4（复测 3 / 4）
+- `check_holdout --batch batch1`：7 / 7；`batch2`（6 题版）：5 / 6（缺字段题模型把已有列当工龄）；4 题版曾 4 / 4（复测 3 / 4）；`batch3`（3 个新库 18 题，生成后首次运行）：14 / 18（餐厅 6/6、包裹 6/6、借阅 2/6），借阅 4 题因模型把题面「窗口」误解为时间窗口、返回空分组维度被判执行失败；随后规划器补充候选维度样例取值与重试字段纠错，已揭晓题目的回归复测不再计入盲测成绩
 - `check_branching`：4 / 4
 
-评测体系：留出集（7 + 6 题，合成库 + 独立期望值）+ 扰动集（`test_perturbation.py`）+ 四列归因（理解 / 执行 / 路径 / 报告）。
+评测体系：留出集（31 题：7 + 6 + 18，合成库 + 独立期望值）+ 扰动集（`test_perturbation.py`）+ 四列归因（理解 / 执行 / 路径 / 报告）。
 
 ---
 
@@ -111,7 +111,7 @@ python -X utf8 ../evals/check_holdout.py --batch batch1 --out out.jsonl
 是已知局限（`docs/limitations.md` L2）。缓解：规划器声明优先补位、冲突记录（`declared_conflicts`）；不假装覆盖所有表达。这也是下一步迁移方向。
 
 **Q6：评测样本量为什么这么小？**
-自建合成库 + 独立期望值，保证答案可复算；7+6 题覆盖上升/下降/反向/同比/跨年/错误前提/缺字段。样本量小是事实，文档写明「不能估算真实业务正确率」，不夸大。
+自建合成库 + 独立期望值，保证答案可复算；31 题（7 + 6 + 18）覆盖上升/下降/反向/同比/跨年/错误前提/缺字段；第三批 14/18，失败定位到模型对「窗口」一词的理解并在规划器补样例取值与纠错，但不拿已揭晓题重复计分。样本量小是事实，文档写明「不能估算真实业务正确率」，不夸大。
 
 **Q7：模型波动导致 3/4 怎么处理？**
 保留失败记录，不挑最好成绩；`check_holdout` 输出四列归因定位是理解/执行/路径/报告哪一层。`docs/holdout.md` 记录每次失败与修复。

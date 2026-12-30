@@ -14,7 +14,7 @@
 
 | 项目 | 结果 | 出处 |
 |---|---|---|
-| 单元测试 | 420 项全部通过（`unittest discover -s tests`，约 4 分钟；`coverage` 行覆盖率 92%） | 仓库现状 |
+| 单元测试 | 426 项全部通过（`unittest discover -s tests`，约 4 分钟；`coverage` 行覆盖率 92%，CI 门槛 90%；前端 35 项） | 仓库现状 |
 | 陌生业务迁移（7 题，两版对照） | 4/7 → 6/7，同一模型、同一评分器 | [holdout.md](docs/holdout.md) |
 | 修复后真实模型复测 | 两期自主调查 5/5，留出集 7/7（已暴露题目的回归，非盲测） | [holdout.md](docs/holdout.md) |
 | 第三批独立留出题（3 新库 18 题，`deepseek-flash`） | 14/18（餐厅 6/6、包裹 6/6、借阅 2/6；借阅 4 题模型把「窗口」误解为时间窗口返回空 `axes`，判执行失败）；生成后首次暴露，非盲测 | [holdout.md](docs/holdout.md) |

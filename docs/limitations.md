@@ -26,7 +26,7 @@
 
 ### L2 任务约束靠中文句式正则解析
 
-- `rate_task.py` 的 `check_request`（L76）、`stopping_rule`（L88）、`factor_path`（L124）、`constraints`（L147）、`single_choice`（L157），以及 `experiments.py:57` 的 `requires_probe`，都是按中文短语切分。
+- `rate_task.py` 的 `check_request`、`stopping_rule`、`factor_path`、`constraints`、`single_choice`，以及 `experiments.py` 的 `requires_probe`，都是按中文短语切分。
 - `docs/adaptive-investigation.md` 也写明"覆盖常见中文表达，不能保证理解所有歧义句"。
 - 问题不在准确率，而在**语义层和语言层耦合**：换一种说法（"顺带看看星期"）正则就漏。
 - **影响**：这是"把用户要求结构化"需要解决的核心点，比补六类业务对象更优先。
@@ -40,7 +40,7 @@
 
 ### L4 语义层：维度与指标声明已从数据读，计算 SQL 仍是函数（部分完成）
 
-- **已完成**：`backend/app/olist/dimensions.py` 从快照实测低基数分组字段（沿共享键最多两跳，排除主键/`*_id`/月份列/数值度量列），输出 `{column, table, distinct, join, groupable, aggregate}`，并进入 `rate_planner` 的 payload、`adaptive_prompt` 与 investigation 的候选维度清单。
+- **已完成**：`backend/app/olist/dimensions.py` 从快照实测低基数分组字段（沿共享键最多两跳，排除主键/`*_id`/月份列/数值度量列），输出 `{column, table, distinct, join, groupable, aggregate, values}`（`values` 为该字段最多 3 个真实取值样例），并进入 `rate_planner` 的 payload、`adaptive_prompt` 与 investigation 的候选维度清单。
 - **已完成**：指标名/口径描述/维度/因子/是否比率已迁到 `backend/app/olist/semantics.json`，由 `load_semantics()` 加载并校验（引用未声明维度、比率维度缺 effects、名称不一致均报错）；`DIMENSIONS`/`FACTORS`/`MEASURES` 由 JSON 生成。
 - **已完成**：`RATIOS`（五个 Olist 指标的样本 SQL，含 `basket` / `cutoff` 占位符与 `ratios` 段）已迁到 `semantics.json`，由 `_metric_from_json()` 渲染；`repurchase(days)` 按 `days` 注入参数。`semantics.py` 只剩加载与校验逻辑。
 
@@ -71,8 +71,9 @@
 - **已完成**：`holdout_cases.BATCH2` 两个新库扩到 6 题；`holdout_cases_batch3.py` 再新增 `canteen / parcel / library` 三个合成库各 6 题（反向比较、同比、环比、错误前提、反向期间、缺字段），共 18 题，`check_holdout.py --batch batch3` 复用同一评分器与四列归因。
 - **已完成**：`check_holdout.py --batch batch2/batch3` 每条记录带 `columns` 四列归因（理解 / 执行 / 路径 / 报告），轨迹评测有 `evals/trajectory.py`（strict/unordered/subset/super）。
 - **已完成**：`four_axis.classify` 增加 `execution_check` 回调，`check_holdout` 传入基于独立计数的判据，`execution` 列不再恒为 `not_available`（`test_holdout_execution_column_is_decidable`）。
+- **已完成**：`rate_planner` 重试时携带字段级结构纠错（`plan_repair_detail`：指出被拒字段与约束，仅用于纠正提示，不进事件与会话）；候选维度附带 `values` 样例取值，用于把题面用词对到真实字段取值（如「窗口」→ `desk` 的「东窗」「西窗」）。两项修复后对已揭晓的第三批做回归探测：借阅库 4 道失败题均一次通过规划（属于回归，不计入盲测）。
 - 样本量：首批 7 题 + 第二批 6 题 + 第三批 18 题（合计 31 题）、adaptive 5 题、transfer 若干条，都是自建合成数据。真实模型结果：首批 7/7；第二批 4 题版第三次 4/4，6 题版 5/6（缺字段题澄清错误）；第三批生成后首次运行 14/18（餐厅 6/6、包裹 6/6、借阅 2/6；借阅 4 题因模型把「窗口」当成时间窗口返回空 `axes`，违反 `RateTask` 至少 1 项的约束，判 `invalid_plan` 执行失败，详见 [holdout.md](holdout.md)）。文档已写明不是盲测、不能估算真实业务正确率。
-- **仍未覆盖**：31 题都是小规模合成库，没有真实业务库上的盲测；第三批题目在首次结果揭晓后已转为回归集，不能重复计入盲测成绩。
+- **仍未覆盖**：31 题都是小规模合成库，没有真实业务库上的盲测；第三批题目在首次结果揭晓后已转为回归集，不能重复计入盲测成绩；规划器修复后的效果尚无新一批独立留出题验证。
 
 ### L9 只支持 SQLite，单连接子进程
 
@@ -93,7 +94,7 @@
 | P6 已完成（有限） | `test_dimension` 事后追加维度（Level 3） | L6 | — | 中 | 端到端 `compare → test_factor → test_dimension` |
 | P7 部分完成 | `Sample.sql` 留空时确定性编译 | L7 | — | 高但重 | 已登记口径下模型不用写 SQL |
 | P8 部分完成 | 第二批 holdout 6 题 + 四列归因输出 | L8 | — | 中 | 4 题版真机 4/4；6 题版新增两题离线判分通过 |
-| P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 420 项行为不变 |
+| P1 | 抽 `TaskProgress` 纯函数，迁移 `submit_when` / `verify` / `FactorPath`（已实现） | L3 | 3–5 天 | 中高：新增约束只改一处 | 现有 426 项行为不变 |
 | P1 | 核对等级加四档（passed / failed / not_available / not_applicable） | L5 | 1–2 天 | 中：前端不再把对账当独立复算 | 无独立来源的检查显示为 not_available |
 | P2 | 证据存 `sample_key` / `parent_id` / `dimension_id`，失效按 `sample_key` 判断 | L3 L7 | 2–3 天 | 中：改月份全失效、改维度只失效该分支 | 三条构造用例 |
 | P2 部分完成 | 用第二个真实业务（客服工单）跑现有机制，记录卡点 | L1 L4 | — | 中高：卡点才是真实通用化需求 | `support_probe`（整表）与 `support_probe_declared`（库内 `populations` 声明自定义分母）均不修改通用模块跑通 |
@@ -128,7 +129,7 @@
 
 | 编号 | 问题 | 现状 | 处置 |
 |---|---|---|---|
-| P15 已处理 | 无数据保留/清理策略 | `runs.sqlite3`、`checkpoints/` 原来无 TTL | 新增 `app/maintenance.py` 的 `prune(directory, days)` 与 `python -m app --prune DAYS`：按 mtime 删过期检查点，删非 running 的历史运行与事件；默认不自动清理 |
+| P15 已处理 | 无数据保留/清理策略 | `runs.sqlite3`、`checkpoints/` 原来无 TTL | 新增 `app/maintenance.py` 的 `prune(directory, days)` 与 `python -m app --prune DAYS`：检查点按 mtime、运行按 `runs.created_at`（旧库补列，缺失时退回文件时间）只删超过 TTL 且非 running 的运行，并级联清理 events/conversations；命令同时覆盖 `.insightagent/` 与工作台 `.insightagent/web/`；默认不自动清理 |
 | P16 | 沙箱并发与全局并发不一致 | `executor.py` 信号量 3，`sandbox.py` 每次调用新建 `AsyncMonty(max_processes=1)` 池 | 记录为已知行为：并发执行多个 `execute_python` 会串行化，不影响正确性 |
 | P17 已澄清 | 报告句子本身无结构化校验 | 实际两处都已是程序拼接：两期比率调查走 `adaptive.py` 的 `lines`，通用表格模式走 `tools/general.py` 的 `verify_general` 拼 `lines`（`Review.answer`）；模型的 `reviewer` 只负责判定通过/补算，不产出正文 | 无需改动；文档按现状更正（此前写成「通用模式最终文字由模型输出」与代码不符） |
 | P18 已处理 | 无成本计量，只能报 token | `usage.py` 原来只统计 token | `RunUsage` 增加可选 `prompt_price/completion_price` 与 `cost` 属性；单价由环境变量 `LLM_PROMPT_PRICE_PER_1K`/`LLM_COMPLETION_PRICE_PER_1K` 配置，未配置时 `cost=None`（不代表免费） |
@@ -136,6 +137,6 @@
 **已完成的工程项**：
 
 - P10：`ModelClient` 对 408/409/425/429/5xx 和传输错误做指数退避重试（默认 2 次，`Retry-After` 生效），4xx 不重试；`request_turn` 的 `model.failed` 事件带错误消息。
-- P11：`.github/workflows/ci.yml` 用 `uv sync --locked` + `unittest discover`；`backend/.env.example` 保留真实默认值并注明 `LLM_ALLOWED_BASES`。
-- P12：`LLM_ALLOWED_BASES` 白名单放行容器/兼容端点；提供 `Dockerfile`（需显式环境变量，不打包密钥）。
+- P11：`.github/workflows/ci.yml` 用 `uv sync --locked` + `unittest discover`，覆盖率门槛 90%，校验已提交的 `frontend/dist` 与源码构建一致；`backend/.env.example` 保留真实默认值并注明 `LLM_ALLOWED_BASES`。
+- P12：`LLM_ALLOWED_BASES` 白名单放行容器/兼容端点；提供 `Dockerfile`（需显式环境变量，不打包密钥）。容器默认以非 root 用户运行，`INSIGHTAGENT_HOST/PORT` 控制绑定地址（本机默认仍为 `127.0.0.1:8000`，容器内置为 `0.0.0.0:8000`，访问仍需用 `http://localhost:8000` 才能通过 Host 白名单）。
 - 流式输出（更正旧表述）：规划 / 执行 / 审查三阶段的模型正文、思考过程和工具参数增量已通过 `model.delta` 进入 SSE，工作台实时显示并按时间片合并后落库，回放保留生成顺序。仍存在的边界是：增量为约 0.12 秒或 160 字合并一次的块，不是逐 token 持久化；离线演示没有真实模型增量；命令行 `--jsonl` 输出同一事件流（含合并后的 `model.delta`）。“无 token 流 / 不支持流式”的说法已过时。
