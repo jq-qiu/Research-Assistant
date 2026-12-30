@@ -184,6 +184,23 @@ class PopulationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.calls, 0)
             self.assertEqual(result.turns, 1 if "axis_columns" in change else 2)
 
+    async def test_invalid_plan_retry_prompt_carries_validation_detail(self):
+        # 结构校验失败时把字段位置与约束带给重试，避免模型原样重复同一份非法 JSON。
+        plan = adaptive_registry(self.catalog).planner
+        response = json.loads(PLAN["content"])
+        response["task"].update(axes=[], axis_columns=[])
+        ask = AsyncMock(return_value=json.dumps(response))
+        with self.assertRaises(RepairablePlan) as caught:
+            await plan(PRINT.question, [], {}, ask)
+        self.assertEqual(caught.exception.code, "invalid_task")
+        self.assertIn("task.axes", caught.exception.detail)
+        ask = AsyncMock(return_value=json.dumps(json.loads(PLAN["content"])))
+        scope = await plan(PRINT.question, [], {"plan_error": "invalid_task",
+                                                "plan_detail": caught.exception.detail}, ask)
+        self.assertEqual(scope["inputs"]["compare_rate"]["axes"], ["印刷类型"])
+        prompt = ask.call_args.args[0][0]["content"]
+        self.assertIn("未通过结构校验", prompt)
+
     async def test_plan_retry_keeps_user_request_and_executes_only_after_repair(self):
         question = PRINT.question + "先检验印刷类型，还可以查班次，请根据结果决定。"
         corrected = json.loads(PLAN["content"])

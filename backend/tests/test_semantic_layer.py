@@ -66,6 +66,26 @@ class DataDrivenDimensionTests(unittest.TestCase):
             self.assertNotIn("order_id", found)
             self.assertNotIn("customer_id", found)
 
+    def test_dimension_describe_includes_sample_values(self):
+        # 候选维度附带少量真实取值，规划器才能把题面用词（「窗口」）对到字段取值（东窗/西窗）。
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.olist import dimensions
+        from tests.test_olist import fixture
+
+        with TemporaryDirectory() as directory:
+            catalog = fixture(
+                Path(directory) / "data.db",
+                orders="order_id,customer_id,order_status,order_purchase_timestamp,"
+                       "order_delivered_customer_date,order_estimated_delivery_date\n"
+                       "o1,c1,delivered,2018-01-08,,\no2,c2,canceled,2018-01-09,,\n"
+                       "o3,c1,delivered,2018-02-08,,\no4,c2,delivered,2018-02-09,,\n",
+                customers="customer_id,customer_unique_id,customer_state\nc1,u1,SP\nc2,u2,RJ")
+            found = {c.column: c for c in dimensions.candidates(catalog)}
+            self.assertEqual(set(found["customer_state"].values), {"SP", "RJ"})
+            described = {item["column"]: item for item in dimensions.describe(catalog)}
+            self.assertEqual(set(described["customer_state"]["values"]), {"SP", "RJ"})
+
     def test_scan_skips_primary_key_and_high_cardinality(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

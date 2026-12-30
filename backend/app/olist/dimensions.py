@@ -32,6 +32,8 @@ class Candidate:
     groupable: bool = False
     # 路径会放大样本（一对多）时不能直接分组，但可先按实体聚合取代表值再 join。
     aggregate: bool = False
+    # 少量真实取值，帮规划器把题面用词（如「窗口」）对到实际字段（东窗 / 西窗）。
+    values: tuple = ()
 
     def describe(self) -> dict:
         result = {"column": self.column, "table": self.table, "distinct": self.distinct, "join": self.join}
@@ -39,6 +41,8 @@ class Candidate:
             result["groupable"] = True
         elif self.aggregate:
             result["aggregate"] = True
+        if self.values:
+            result["values"] = list(self.values)
         return result
 
     def joins_sql(self, base_table: str, base_alias: str | None = None) -> str:
@@ -107,6 +111,22 @@ def _graph(tables: list[str], columns: dict[str, list[str]],
     return edges
 
 
+def _samples(db: sqlite3.Connection, table: str, column: str, limit: int = 3) -> tuple:
+    """取少量真实取值供规划器对齐用词；值太长或为空则跳过，避免把长文本塞进提示。"""
+    try:
+        rows = db.execute(
+            f"SELECT DISTINCT CAST({quoted(column)} AS TEXT) FROM {quoted(table)} "
+            f"WHERE {quoted(column)} IS NOT NULL ORDER BY 1 LIMIT ?", (limit,)).fetchall()
+    except sqlite3.Error:
+        return ()
+    values = []
+    for (value,) in rows:
+        text = " ".join(str(value).split())
+        if text and len(text) <= 24:
+            values.append(text)
+    return tuple(values)
+
+
 def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidate, ...]:
     with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
         tables = sorted(row[0] for row in db.execute(
@@ -164,7 +184,8 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                 if not 2 <= distinct <= MAX_DISTINCT:
                     continue
                 found.append(Candidate(table, column, distinct, route, hops=hops,
-                                       groupable=bool(safe), aggregate=not safe))
+                                       groupable=bool(safe), aggregate=not safe,
+                                       values=_samples(db, table, column)))
     found.sort(key=lambda item: (item.table != base_table, item.table, item.column))
     return tuple(found)
 

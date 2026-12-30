@@ -65,7 +65,8 @@ direction 按问题要验证的方向选择 up 或 down。periods 依次为基�
 “甲比乙”填写 [乙,甲]，即使甲早于乙。无方向的枚举按时间升序。同比往前12个月，环比往前1个月。population 只能从分母清单选。
 如果提供了 required_periods，必须原序照抄，不得按日期重新排序。
 axis_columns 必须与 axes 等长，填写不带表名的真实列名。计算型分组填主要来源字段。
-dimensions 是从快照实测出的低基数候选字段（含 distinct 与 join 路径），优先从这些字段中选分组；
+dimensions 是从快照实测出的低基数候选字段（含 distinct、样例 values 与 join 路径），优先从这些字段中选分组；
+候选的 values 是该字段的真实取值，题面用词可能只是其中某个取值的日常说法（例如「窗口」对应取值「东窗」「西窗」）；
 axes 填题面里的中文维度名（如“仓库”），字段名（如 depot）只放进 axis_columns，不要混用；
 按某个月份统计是比较的时间口径，绝不能把期次、月份或日期本身当成分组维度。只保留解释变化的业务字段。
 要求去掉贡献最大的组再验证时，probe_request 摘录原句。否定、仅筛选原始样本时留空。
@@ -87,6 +88,18 @@ REPAIR = {
     "time_axis": "上次只提供了时间列。请查找题面中指定的业务分组，月份只用于筛选和比较。若缺少相应字段则指出具体字段。",
     "ambiguous_choice": "题面要求任选一个分组。请只写选中的一个维度原名和对应来源列，不要合写多个选项。",
 }
+
+
+def plan_repair_detail(error: ValidationError) -> str:
+    """把结构校验错误转成中性的字段纠错提示，让重试有依据而不是原样重采样。"""
+    mentioned: list[str] = []
+    for item in error.errors():
+        path = ".".join(str(part) for part in item["loc"]) or "plan"
+        message = " ".join(str(item.get("msg", "")).split())
+        line = f"{path}：{message}" if message else path
+        if line not in mentioned:
+            mentioned.append(line)
+    return "上次返回未通过结构校验（" + "；".join(mentioned[:4]) + "）。请只修正这些字段后重新返回完整 JSON。"
 
 
 def compact(text):
@@ -330,12 +343,14 @@ def rate_planner(catalog: Catalog):
         if "rate_task" in previous:
             payload["previous"] = {key: previous[key] for key in ("rate_task", "comparison", "factor_path", "findings")}
         prompt = PLAN + "\n" + REPAIR.get(previous.get("plan_error"), "")
+        if detail := previous.get("plan_detail"):
+            prompt += "\n" + detail
         result = await ask([{"role": "system", "content": prompt},
                             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
         try:
             decision = Plan.model_validate_json(result)
-        except ValidationError:
-            raise RepairablePlan("invalid_task") from None
+        except ValidationError as exc:
+            raise RepairablePlan("invalid_task", detail=plan_repair_detail(exc)) from None
         if decision.decision == "clarify" and decision.feedback.strip():
             raise NeedsInput(decision.feedback)
         task = decision.task

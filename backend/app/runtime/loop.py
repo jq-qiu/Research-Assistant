@@ -277,6 +277,8 @@ class RunGraph:
                             raise
                         self.state.emit("plan.retry", code=exc.code)
                         previous = {**p.scope, "plan_error": exc.code}
+                        if exc.detail:
+                            previous["plan_detail"] = exc.detail
             except InvalidPlan:
                 return self.finish("failed", "invalid_plan", "任务范围格式错误，未执行工具。")
             except NeedsInput as exc:

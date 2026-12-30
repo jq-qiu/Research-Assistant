@@ -23,11 +23,15 @@ class InvalidPlan(Exception):
 
 
 class RepairablePlan(InvalidPlan):
-    """规划器可依据本地错误码重新提取任务，不转发无效计划原文。"""
+    """规划器可依据本地错误码重新提取任务，不转发无效计划原文。
 
-    def __init__(self, code: str):
+    detail 只放结构校验的字段位置与约束，用于纠正提示，不进事件与会话。
+    """
+
+    def __init__(self, code: str, detail: str = ""):
         super().__init__(code)
         self.code = code
+        self.detail = detail
 
 
 @dataclass(frozen=True)
