@@ -1,6 +1,5 @@
 """TaskProgress 纯函数的离线测试：不带 Agent、不查数据库。"""
 
-from pathlib import Path
 import unittest
 
 from app.olist.progress import TaskSpec, evaluate

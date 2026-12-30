@@ -1,5 +1,6 @@
 """用独立 SQLite 查询校验留出数据，并区分评分器的四种失败。"""
 
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -59,7 +60,7 @@ class HoldoutTests(unittest.TestCase):
 
     def test_batch2_grades_with_same_scorer(self):
         from holdout_cases import BATCH2
-        trials, counts, groups, schemas = BATCH2["trials"], BATCH2["counts"], BATCH2["groups"], BATCH2["schemas"]
+        trials, counts, groups = BATCH2["trials"], BATCH2["counts"], BATCH2["groups"]
         case = trials[0]   # 2025-04 → 2025-05，上升：(1+1)=2 → (2+2)=4
         args = dict(periods=list(case.periods), direction=case.direction)
         result = SimpleNamespace(status="completed", answer="变化 +50.000 个百分点。[1]\n"
@@ -77,8 +78,6 @@ class HoldoutTests(unittest.TestCase):
         from four_axis import classify
         from trajectory import Expectation
 
-        case = TRIALS[0]
-
         def check(verdict):
             return lambda r: (verdict == "通过", f"独立评分：{verdict}")
 
@@ -88,6 +87,45 @@ class HoldoutTests(unittest.TestCase):
         bad = classify(good, Expectation(("compare_rate",), "subset"), execution_check=check("计算错误"))
         self.assertEqual(bad["execution"]["result"], "failed")
         self.assertIn("计算错误", bad["execution"]["detail"])
+
+    def test_batch3_counts_match_independent_sql(self):
+        from holdout_cases_batch3 import BATCH3
+        queries = {
+            "canteen": "SELECT meal_month,stall,COUNT(*),SUM(wait_minutes>10) FROM meal GROUP BY 1,2",
+            "parcel": """SELECT sent_month,depot,COUNT(*),SUM(parcel IN
+                (SELECT parcel FROM scan WHERE kind='延误')) FROM shipment GROUP BY 1,2""",
+            "library": "SELECT borrow_month,desk,COUNT(*),SUM(overdue) FROM loan GROUP BY 1,2",
+        }
+        for name, ddl in BATCH3["schemas"].items():
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(ddl)
+                got = {(m, g): (n, hits) for m, g, n, hits in db.execute(queries[name])}
+                for month, per_group in BATCH3["counts"][name].items():
+                    for expected_hits, group in zip(per_group, BATCH3["groups"][name], strict=True):
+                        self.assertEqual(got[(month, group)], (2, expected_hits), (name, month, group))
+
+    def test_batch3_has_18_trials_and_scores_offline(self):
+        from holdout_cases_batch3 import BATCH3
+        trials, counts, groups = BATCH3["trials"], BATCH3["counts"], BATCH3["groups"]
+        self.assertEqual(len(trials), 18)
+        self.assertEqual(len({case.key for case in trials}), 18)
+        self.assertEqual(Counter(case.db for case in trials), {"canteen": 6, "parcel": 6, "library": 6})
+        self.assertEqual(sum(1 for case in trials if case.missing), 3)
+
+        case = next(c for c in trials if c.key == "餐厅-同比")   # 2025-03 → 2026-03：1 → 3，+50
+        old, new = counts["canteen"]["2025-03"], counts["canteen"]["2026-03"]
+        args = {"periods": list(case.periods), "direction": case.direction}
+        result = SimpleNamespace(status="completed", answer=(
+            "2026-03 比 2025-03，等候超时票占比变化 +50.000 个百分点。[1]\n"
+            "期次 2025-03 · 样本数 4 · 命中数 1 · 剔除组 无 \n"
+            "期次 2026-03 · 样本数 4 · 命中数 3 · 剔除组 无 \n"
+            "按档口检验组内比率变化，结果为与总变化同向。[2]"),
+            evidence=[dict(name="compare_rate", arguments=args,
+                           data={"rows": [["2025-03", 4, 1], ["2026-03", 4, 3]]}),
+                      dict(name="test_factor", arguments={"sample_id": 1},
+                           data={"rows": [[label, 2, old[i], 2, new[i]]
+                                          for i, label in enumerate(groups["canteen"])]})])
+        self.assertEqual(score(case, result, counts=counts, groups=groups), "通过")
 
     def test_batch2_new_trials_score_offline(self):
         # L8 扩题：新增「错误前提」与「反向比较」两题，离线用独立期望值判分。

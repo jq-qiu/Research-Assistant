@@ -83,7 +83,7 @@ def numbers_ok(case: Case, facts: list[dict], lines: list[str]) -> bool:
     """先核对主指标和报告中对应行的显示值，附加指标与引用另行检查。"""
     expected = case.target
     found = False
-    for fact, line in zip(facts, lines):
+    for fact, line in zip(facts, lines, strict=False):
         values = fact["values"]
         if isinstance(expected, ShareTarget):
             if fact["check"] != "selection":

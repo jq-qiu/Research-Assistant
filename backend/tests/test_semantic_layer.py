@@ -45,7 +45,6 @@ class DataDrivenDimensionTests(unittest.TestCase):
     def test_dimensions_are_read_from_the_database(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from app.olist.catalog import Catalog
         from app.olist import dimensions
         from tests.test_olist import fixture
 
@@ -95,8 +94,7 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
         import json
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from unittest.mock import AsyncMock
-        from app.olist.rate_task import rate_planner, Plan, RateTask
+        from app.olist.rate_task import rate_planner, RateTask
         from tests.test_olist import fixture
 
         with TemporaryDirectory() as directory:
@@ -164,7 +162,6 @@ class PlannerDimensionPayloadTests(unittest.IsolatedAsyncioTestCase):
 
     def test_fanout_dimension_gets_aggregate_form(self):
         # B5：一对多路径的维度（如 payment_type）标记 aggregate，可按实体取代表值后再分组。
-        from app.olist.catalog import load_catalog
         from app.olist import dimensions
         from tests.test_olist import SAMPLE, fixture
         from pathlib import Path

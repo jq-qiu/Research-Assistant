@@ -471,13 +471,17 @@ class CostTests(unittest.TestCase):
             self.assertAlmostEqual(usage.cost, 2000*0.001/1000 + 1000*0.002/1000)
         finally:
             for k, v in old.items():
-                if v is None: os.environ.pop(k, None)
-                else: os.environ[k] = v
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 class PruneTests(unittest.TestCase):
     def test_prune_removes_stale_checkpoints_and_finished_runs(self):
         # P15：显式清理入口，按 TTL 删检查点；runs.sqlite3 清非 running 的运行。
-        import sqlite3, tempfile, time
+        import sqlite3
+        import tempfile
+        import time
         from pathlib import Path
         from app.maintenance import prune
         with tempfile.TemporaryDirectory() as directory:
@@ -495,7 +499,8 @@ class PruneTests(unittest.TestCase):
             db.execute("CREATE TABLE events (run_id TEXT, seq INTEGER, turn INTEGER, elapsed_ms INTEGER, kind TEXT, data TEXT)")
             db.execute("INSERT INTO runs VALUES ('old','d','q','completed',1)")
             db.execute("INSERT INTO runs VALUES ('live','d','q','running',1)")
-            db.commit(); db.close()
+            db.commit()
+            db.close()
             removed = prune(folder, days=7)
             self.assertEqual(removed["checkpoints"], 1)
             self.assertTrue(fresh.exists())
@@ -507,9 +512,7 @@ class PruneTests(unittest.TestCase):
 class UsageCostEventTests(unittest.TestCase):
     def test_run_event_carries_cost_when_prices_configured(self):
         # 前端从 run.* 事件的 usage.cost 显示成本；asdict 不含 property，需走 as_dict。
-        from types import SimpleNamespace
         from app.models.usage import RunUsage, TokenUsage
-        from app.runtime.agent import Agent
         usage = RunUsage.summarize([TokenUsage(1000, 500, 1500)], 1,
                                     prompt_price=0.002, completion_price=0.004)
         data = usage.as_dict()

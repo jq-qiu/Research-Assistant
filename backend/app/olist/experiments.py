@@ -176,7 +176,7 @@ def sample_sql(spec: Sample, catalog: Catalog, question: str = "", *, count_rule
         expected = ["period", "entity", "hit", *"ab"[:len(spec.axes)]]
         actual = [item.alias_or_name.lower() for item in tree.selects]
         if actual != expected:
-            mismatch = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), None)
+            mismatch = next((i for i, (a, b) in enumerate(zip(actual, expected, strict=False)) if a != b), None)
             detail = (f"第 {mismatch+1} 列别名应为 {expected[mismatch]}" if mismatch is not None
                       else f"实际 {len(actual)} 列，要求 {len(expected)} 列")
             raise ToolError(f"{detail}。按 axes 中的 {len(spec.axes)} 个维度，依次用 AS 指定 "
@@ -466,7 +466,6 @@ def experiment_tools(catalog: Catalog, *, planned: bool = False):
             raise ToolError("分组存在空值，请明确缺失组的处理方法。")
         rows = totals(sample["data"])
         mix, within, driver = consistent(rows, fact["rows"])
-        hypothesis = "mix"
         fact.update(mix=points(mix), within=points(within), leading=driver.label,
                     contribution=points(driver.contribution), comparable=driver.comparable,
                     # 展示用通用阈值（同向过半），不参与 evaluate 的 explicit_stop。

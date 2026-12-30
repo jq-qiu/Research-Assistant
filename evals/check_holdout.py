@@ -1,4 +1,7 @@
-"""同题同模型的独立迁移评测。参考计数和分组只供评分使用。"""
+"""同题同模型的独立迁移评测。参考计数和分组只供评分使用。
+
+三批题共用同一套结构与评分器：batch1（影院/速递）、batch2（挂号/维修）、batch3（餐厅/包裹/借阅）。
+"""
 
 import argparse
 import asyncio
@@ -10,15 +13,18 @@ import sys
 from tempfile import TemporaryDirectory
 
 from holdout_cases import BATCH2, COUNTS, GROUPS, SCHEMAS, TRIALS
+from holdout_cases_batch3 import BATCH3
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def batch(name):
-    """按名称返回一批题目（默认首批，batch2 为新增第二批）。"""
+    """按名称返回一批题目（默认首批，batch2/batch3 为后续新增批次）。"""
     if name == "batch2":
         return BATCH2["trials"], BATCH2["counts"], BATCH2["groups"], BATCH2["schemas"]
+    if name == "batch3":
+        return BATCH3["trials"], BATCH3["counts"], BATCH3["groups"], BATCH3["schemas"]
     return TRIALS, COUNTS, GROUPS, SCHEMAS
 
 
@@ -71,7 +77,10 @@ async def run(args):
     from check_unseen_db import build
 
     trials, counts, groups, schemas = batch(args.batch)
-    digest = hashlib.sha256(Path(__file__).with_name("holdout_cases.py").read_bytes()).hexdigest()
+    sources = [Path(__file__).with_name("holdout_cases.py")]
+    if args.batch == "batch3":
+        sources.append(Path(__file__).with_name("holdout_cases_batch3.py"))
+    digest = hashlib.sha256(b"".join(path.read_bytes() for path in sources)).hexdigest()
     scores = Counter()
     with TemporaryDirectory() as temp, args.out.open("x", encoding="utf-8") as out:
         folder = Path(temp)
@@ -129,6 +138,6 @@ async def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", type=Path, default=ROOT / "backend")
-    parser.add_argument("--batch", choices=("batch1", "batch2"), default="batch1")
+    parser.add_argument("--batch", choices=("batch1", "batch2", "batch3"), default="batch1")
     parser.add_argument("--out", required=True, type=Path)
     sys.exit(asyncio.run(run(parser.parse_args())))

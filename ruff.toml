@@ -1,0 +1,11 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B"]
+ignore = ["E501"]
+
+[lint.per-file-ignores]
+# 评测与测试脚本先改 sys.path 再导入被测模块；测试夹具里有意在循环内绑定闭包与默认参数。
+"evals/**/*.py" = ["E402", "B008", "B023", "E731"]
+"backend/tests/**/*.py" = ["E402", "B023", "B008"]

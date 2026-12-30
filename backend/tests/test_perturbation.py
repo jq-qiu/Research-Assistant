@@ -104,14 +104,14 @@ class SharedJudgementTests(unittest.TestCase):
         # C1：月度调查与两期调查共用同一份方向词表，不再各写一份。
         from app.olist.rate_task import RateTask, check_request
         from app.olist.investigation import explicit_direction
-        from app.olist.periods import UP_WORDS, DOWN_WORDS
         self.assertEqual(explicit_direction("增长"), "up")
         self.assertEqual(explicit_direction("下滑"), "down")
         task = RateTask.model_validate(dict(
             metric="x", direction="down", periods=["2018-01", "2018-02"],
             axes=["州"], axis_columns=["customer_state"], hit_definition="x"))
+        from app.tools.base import ToolError
         for word in ("增长", "攀升", "提高"):
-            with self.subTest(word=word), self.assertRaises(Exception):
+            with self.subTest(word=word), self.assertRaises(ToolError):
                 check_request(task, word + "了吗")
 
     def test_major_criterion_is_one_function(self):

@@ -5,6 +5,14 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: Ruff lint
+        run: uvx ruff==0.17.8 check backend/app backend/tests evals
+
   test:
     runs-on: ubuntu-latest
     defaults:

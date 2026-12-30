@@ -12,7 +12,7 @@ from . import coverage
 from . import checks as checks_mod
 from .catalog import Catalog
 from .experiment_review import review
-from .experiments import consistent, experiment_tools, probe_intent, reconcile, sufficient, totals
+from .experiments import consistent, experiment_tools, probe_intent, totals
 from .population import validate_sample
 from .rate_memory import remember, scope_only
 from .rates import matches, points, rate
@@ -168,7 +168,6 @@ def verify(scope, evidence, gaps):
             probe_required = probe_intent(scope["question"], args["probe_request"], args.get("probe_required"))
         if data["probe_required"] != probe_required:
             raise ToolError("复查要求与当前问题不符，请按当前口径重查。")
-        probe_target = args.get("probe_target")
     except (ToolError, NeedsInput) as exc:
         return Review("invalid_sample", feedback=str(exc))
     rows = totals(data)

@@ -149,7 +149,7 @@ def _scan(path: str, base_table: str, entity: str, month: str) -> tuple[Candidat
                                      f"{route}→{neighbor}" if route else neighbor, hops + (step,))
                 queue.append(neighbor)
         found: list[Candidate] = []
-        for table, (depth, safe, route, hops) in reached.items():
+        for table, (_depth, safe, route, hops) in reached.items():
             for column in columns[table]:
                 if column == entity or column == month:
                     continue

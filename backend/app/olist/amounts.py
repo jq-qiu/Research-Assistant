@@ -130,7 +130,7 @@ def amount_problem(fact: dict) -> str:
                 amounts, repeated = set(), set()
                 for branch in scope.set_operation_scopes:
                     src = relations[branch]
-                    for name, output in zip(branch.expression.named_selects, scope.expression.named_selects):
+                    for name, output in zip(branch.expression.named_selects, scope.expression.named_selects, strict=False):
                         if name.lower() in src.amounts:
                             amounts.add(output.lower())
                         if name.lower() in src.repeated:

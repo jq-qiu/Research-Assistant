@@ -137,7 +137,7 @@ def check_rate_groups(lines, pos, groups, totals):
             or not all(type(x) is int for x in row[1:]) for row in groups)
             or len({r[0] for r in groups}) != len(groups)
             or any(not (0 <= a <= n and 0 <= b <= k) for _, n, a, k, b in groups)
-            or [sum(col) for col in zip(*(row[1:] for row in groups))] != [*old[1:3], *new[1:3]]):
+            or [sum(col) for col in zip(*(row[1:] for row in groups), strict=True)] != [*old[1:3], *new[1:3]]):
         return "分组样本与汇总证据不符"
     delta = Fraction(new[2], new[1]) - Fraction(old[2], old[1])
     within = sum((b - Fraction(k * a, n)) / new[1] for _, n, a, k, b in groups if n)
@@ -236,7 +236,7 @@ def check_windows(lines, mode, expected, windows, evidence):
             diff = Fraction(b, k) - Fraction(a, n)
             checks.append(label + rf"命中数/样本数为{a}/{n}{ARROW}{b}/{k},比率{change_words(diff)}。")
         changed |= change_words(diff) != change_words(delta)
-    if len(actual) != 2 or not all(re.fullmatch(rule, line) for rule, line in zip(checks, actual)):
+    if len(actual) != 2 or not all(re.fullmatch(rule, line) for rule, line in zip(checks, actual, strict=False)):
         return False, "同期复算的日期、数值或方向错误"
     if not changed:
         return False, "窗口方向一致却停止调查" if any("暂停整月归因" in line for line in lines) else ""

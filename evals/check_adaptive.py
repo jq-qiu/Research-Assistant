@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from adaptive_cases import CASES, CELLS, ddl
-from adaptive_grading import FIELDS, grade
+from adaptive_grading import grade
 from check_unseen_db import build
 
 from app.models.client import ModelClient
