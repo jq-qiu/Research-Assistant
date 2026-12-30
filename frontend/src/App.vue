@@ -7,6 +7,7 @@ import { api, seconds, tableName } from './lib/api.js'
 import { describe } from './lib/describe.js'
 import { buildReport } from './lib/report.js'
 import { labels } from './lib/labels.js'
+import { advanceCursor, composerState, mergeDelta, turnMeta } from './lib/stream.js'
 
 const samples = reactive(new Map())
 const recent = ref([])
@@ -77,8 +78,7 @@ function newTurn(question) {
 
 function render(event) {
   const { seq, kind, data, elapsed_ms: elapsed } = event
-  if (seq <= cursor.seq) return
-  cursor.seq = seq
+  if (!advanceCursor(cursor, seq)) return
   if (kind === 'run.resuming') {
     if (data.supplement) {
       const fresh = newTurn(data.supplement)
@@ -92,10 +92,7 @@ function render(event) {
   if (kind === 'turn.started') {
     turn.stream = { channel: '', text: '' }
   } else if (kind === 'model.delta') {
-    // 增量只保留最近一段，避免长回答把页面撑爆；最终消息仍以 model.succeeded 为准。
-    if (turn.stream.channel && turn.stream.channel !== data.channel) turn.stream.text = ''
-    turn.stream.channel = data.channel
-    turn.stream.text = (turn.stream.text + (data.text || '')).slice(-1200)
+    turn.stream = mergeDelta(turn.stream, data)
   } else if (kind === 'model.succeeded' || kind === 'model.failed' || kind === 'model.cancelled') {
     turn.stream = { channel: '', text: '' }
   }
@@ -115,13 +112,7 @@ function render(event) {
     turn.report = buildReport(kind.slice(4), data)
     turn.summary = ''
   }
-  const usage = data.usage?.total_tokens
-  const cost = data.usage?.cost
-  turn.meta = [
-    turn.calls ? turn.calls + ' 次工具调用' : '', seconds(elapsed),
-    usage != null ? usage.toLocaleString() + ' tokens' : '',
-    cost != null ? '¥' + Number(cost).toFixed(4) : '',
-  ].filter(Boolean).join(' · ')
+  turn.meta = turnMeta({ calls: turn.calls, elapsed, usage: data.usage })
 }
 
 function appendRun(run) {
@@ -136,27 +127,21 @@ function appendRun(run) {
 function showComposer() {
   const run = current.value
   if (!run) return
-  const { status, session_id, dataset, reason } = run
+  const { dataset } = run
   workspace.value = tableName(samples.get(dataset))
   infoText.value = dataset === 'demo' ? '离线演示 · 预设步骤' : '本地工作区'
-  const running = status === 'running'
-  const needsInput = status === 'needs_input'
-  const retry = status === 'interrupted' || (status === 'failed' && reason === 'model_error')
-  const available = samples.has(dataset)
-  const canWrite = available && (needsInput || (Boolean(session_id) && !running && !needsInput))
-  composerVisible.value = running || canWrite || (available && retry)
-  readonlyVisible.value = !composerVisible.value
-  readonlyText.value = !available ? '原表已移除，仅可回放。'
-    : dataset === 'demo' ? '离线演示使用预设问题。新建会话并选择在线数据表即可连续追问。'
-    : '本轮已结束，请新建会话重新分析。'
-  cancelVisible.value = running
-  retryVisible.value = retry && !running
-  writable.value = canWrite
-  messagePlaceholder.value = needsInput ? '补充统计口径或筛选条件…'
-    : status === 'completed' ? '继续追问这份数据…' : '在当前会话提出新问题…'
-  sendLabel.value = needsInput ? '发送补充说明' : '发送追问'
-  statusText.value = running ? '正在分析…' : retry ? '可恢复本轮或发送新问题' : needsInput ? '等待补充说明'
-    : (status === 'completed' ? tableName(samples.get(dataset)) : '本轮未写入分析记忆') + ' · Enter 发送'
+  const state = composerState(run, {
+    available: samples.has(dataset), demo: dataset === 'demo', tableLabel: tableName(samples.get(dataset)),
+  })
+  composerVisible.value = state.composerVisible
+  readonlyVisible.value = state.readonlyVisible
+  readonlyText.value = state.readonlyText
+  cancelVisible.value = state.cancelVisible
+  retryVisible.value = state.retryVisible
+  writable.value = state.writable
+  messagePlaceholder.value = state.messagePlaceholder
+  sendLabel.value = state.sendLabel
+  statusText.value = state.statusText
 }
 
 async function toLatest() {
